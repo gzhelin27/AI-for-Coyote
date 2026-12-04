@@ -188,6 +188,10 @@ class GameLoop:
         state["relay_status"] = relay_state["status"]
         state["controller_id"] = relay_state["controller_id"]
         state["connected"] = relay_state["status"] == "paired"
+        state["output_clear_pending"] = {
+            channel: self.output_coordinator.pending(channel).clear_required
+            for channel in ("A", "B")
+        }
         state["notes"] = list(self.notes)
         state["camera_enabled"] = bool(self.camera and self.camera.enabled)
         state["camera"] = self.camera.to_state() if self.camera else {}
@@ -3297,7 +3301,7 @@ class GameLoop:
         self.safety.resume()
         return {"estop": False}
 
-    async def on_client_disconnected(self) -> None:
+    async def on_client_disconnected(self, *, preserve_novel: bool = False) -> None:
         """APP 断开：stale owners now; publish clear only after transport."""
         self.require_output_clear(("A", "B"))
         self._cancel_loops(None, reset_pulse=False)
@@ -3309,7 +3313,7 @@ class GameLoop:
                         self.timeline_session.to_state().status.value != "idle"
                     )
                     await self._await_timeline_lifecycle(
-                        self.timeline_session.on_disconnect
+                        lambda: self.timeline_session.on_disconnect(preserve_novel=preserve_novel)
                     )
                 if not session_active:
                     await self.clear_output()

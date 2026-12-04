@@ -94,7 +94,13 @@ class RelayClient:
         client = self.first_client_id()
         slot = self.get_slot_id(client)
         self._selected_target = (client, slot) if client and slot else None
-        if previous is None or previous == self._selected_target:
+        if previous is None:
+            if self._selected_target is not None:
+                asyncio.create_task(self._emit("output_target_ready", {
+                    "target_generation": self.output_target_generation,
+                }))
+            return False
+        if previous == self._selected_target:
             return False
         self.output_target_generation += 1
         self._target_transition = True
@@ -109,6 +115,15 @@ class RelayClient:
         finally:
             if self.output_target_generation == generation:
                 self._target_transition = False
+
+    def _publish_device_list_change(self, event: str, data: dict) -> None:
+        previous = self._selected_target
+        if self._refresh_output_target():
+            asyncio.create_task(self._emit_target_loss(
+                "output_target_lost", data, self.output_target_generation
+            ))
+        elif previous is not None or self._selected_target is None:
+            asyncio.create_task(self._emit(event, data))
 
     def to_state(self) -> dict:
         paired = []
@@ -220,20 +235,14 @@ class RelayClient:
             if ev == "devices.snapshot":
                 client["devices"] = list(data.get("devices") or [])
                 logger.info("设备快照: %s", [d.get("name") for d in client["devices"]])
-                if self._refresh_output_target():
-                    asyncio.create_task(self._emit_target_loss("output_target_lost", data, self.output_target_generation))
-                else:
-                    asyncio.create_task(self._emit("devices_snapshot", data))
+                self._publish_device_list_change("devices_snapshot", data)
             elif ev == "devices.patch":
                 added = data.get("added") or []
                 removed = set(data.get("removed") or [])
                 client["devices"] = [
                     d for d in client["devices"] if d.get("slotId") not in removed
                 ] + list(added)
-                if self._refresh_output_target():
-                    asyncio.create_task(self._emit_target_loss("output_target_lost", data, self.output_target_generation))
-                else:
-                    asyncio.create_task(self._emit("devices_patch", data))
+                self._publish_device_list_change("devices_patch", data)
             elif ev == "slots.patch":
                 # The display cache is cumulative and its nested dictionaries
                 # can be mutated by later patches before an async callback runs.

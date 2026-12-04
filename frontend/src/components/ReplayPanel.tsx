@@ -43,6 +43,9 @@ function replayResultLabel(result: ReplayRunResult): string {
 
 export default function ReplayPanel({ historyOnly }: Props) {
   const timeline = useApp((state) => state.state?.timeline ?? emptyTimeline);
+  const clearPending = useApp((state) => Boolean(
+    state.state?.output_clear_pending?.A || state.state?.output_clear_pending?.B
+  ));
   const [history, setHistory] = useState<ReplayHistoryItem[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [pending, setPending] = useState(false);
@@ -97,7 +100,7 @@ export default function ReplayPanel({ historyOnly }: Props) {
         开始自动运行
       </ActionButton>
     ) : timeline.status === "finishing" ? (
-      <ActionButton disabled icon={<Save size={15} />}>保存中…</ActionButton>
+      <ActionButton disabled icon={<Save size={15} />}>{clearPending ? "清零待确认" : "处理中…"}</ActionButton>
     ) : isPlaybackPaused ? (
       <>
         <ActionButton onClick={transition(api.replayResume)} disabled={pending} icon={<Play size={15} />}>

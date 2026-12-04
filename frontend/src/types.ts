@@ -52,6 +52,7 @@ export interface FullState {
   effective_caps: Record<"A" | "B", number>;
   app_caps: Record<"A" | "B", number | null>;
   current: Record<"A" | "B", number>;
+  output_clear_pending?: Record<"A" | "B", boolean>;
   requested: Record<"A" | "B", number | null>;
   pulse_active: Record<"A" | "B", boolean>;
   overheat: Record<"A" | "B", boolean>;

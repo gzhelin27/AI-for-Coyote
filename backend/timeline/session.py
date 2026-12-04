@@ -1135,14 +1135,14 @@ class SessionController:
             persist_and_finalize(), name="timeline-finish-lifecycle"
         )
 
-    async def on_disconnect(self) -> SessionState:
+    async def on_disconnect(self, *, preserve_novel: bool = False) -> SessionState:
         async with self._lock:
             # Invalidate a bundle prepared outside the lock even when there is
             # no active session for disconnect to tear down.
             self._routing_generation += 1
             if self._prepared_finish is not None:
                 return self.to_state()
-            if self._mode == "novel":
+            if self._mode == "novel" and not preserve_novel:
                 await self._abort_live_locked("disconnect")
                 return self.to_state()
             if self._status is SessionStatus.PAUSED:
@@ -1150,7 +1150,7 @@ class SessionController:
                     self._set_status(SessionStatus.FINISHING)
                     await self._player.pause()
                     self._set_status(SessionStatus.PAUSED)
-                elif self._mode == "autopilot" and (
+                elif self._mode in _LIVE_MODES and (
                     self._live_clear_required
                     or not self._output_clear_is_confirmed()
                 ):
@@ -1160,7 +1160,7 @@ class SessionController:
                 if self._mode == "replay" and self._player is not None:
                     await self._player.pause()
                     self._set_status(SessionStatus.PAUSED)
-                elif self._mode == "autopilot" and self._live_clear_required:
+                elif self._mode in _LIVE_MODES and self._live_clear_required:
                     await self._pause_live_locked("disconnect_retry")
                 return self.to_state()
             if self._status is SessionStatus.REPLAYING:
@@ -1169,7 +1169,7 @@ class SessionController:
                     await self._player.pause()
                     self._set_status(SessionStatus.PAUSED)
                 return self.to_state()
-            if self._status is not SessionStatus.RUNNING or self._mode != "autopilot":
+            if self._status is not SessionStatus.RUNNING or self._mode not in _LIVE_MODES:
                 return self.to_state()
             await self._pause_live_locked("disconnect")
             return self.to_state()

@@ -31,7 +31,8 @@ export default function DeviceStatus() {
   const st = s?.relay?.status ?? "disconnected";
   const paired = st === "paired";
   const waveOf = (ch: "A" | "B") =>
-    !s?.pulse_active?.[ch] ? "空闲" : s?.patterns?.[ch] ?? "播放中";
+    s?.output_clear_pending?.[ch] ? "待清零" :
+      !s?.pulse_active?.[ch] ? "空闲" : s?.patterns?.[ch] ?? "播放中";
   // 音量显示：相对「惨叫档」的百分比（后端 level_pct；旧版无此字段时回退原始电平×100）
   const audioPct = s?.audio?.running
     ? Math.max(0, Math.min(100, s.audio.level_pct ?? Math.round((s.audio.level ?? 0) * 100)))
@@ -157,7 +158,8 @@ export default function DeviceStatus() {
             className="grid grid-cols-[3rem_5.5rem_6.5rem_1fr] items-baseline gap-3 rounded-xl border border-line bg-panel2 px-4 py-2"
           >
             <span className="text-[13px] font-bold">{ch} 通道</span>
-            <Seg k="强度" v={`${s?.current[ch] ?? 0} / ${s?.effective_caps?.[ch] ?? 100}`} accent />
+            <Seg k="强度" v={s?.output_clear_pending?.[ch] ? "未确认" :
+              `${s?.current[ch] ?? 0} / ${s?.effective_caps?.[ch] ?? 100}`} accent />
             <Seg k="波形" v={waveOf(ch)} />
             <Seg v={acc(ch)} valueClass="text-[13px]" />
           </div>

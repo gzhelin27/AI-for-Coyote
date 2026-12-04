@@ -1748,6 +1748,23 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.harness.store.list()), 1)
         self.assertEqual(self.llm.call_count, 2)
 
+    async def test_relay_control_loss_keeps_novel_reader_at_current_event(self):
+        source_bytes = b"ABCD"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(self._load_story("story.txt", source_bytes, "utf-8"))
+        played = await self._prepare_and_play(
+            f"/api/story/{imported.json()['source']['source_id']}/chapters/{story_map.chapters[0].id}/play",
+            json={"speed": "standard"},
+        )
+        self.assertEqual(played.status_code, 200, played.text)
+        before = self.harness.controller.to_state()
+        await self.state.on_relay_event("disconnected", {})
+        after = self.harness.controller.to_state()
+        self.assertEqual(after.status.value, "paused")
+        self.assertEqual((after.session_id, after.cursor, after.current_event_id),
+                         (before.session_id, before.cursor, before.current_event_id))
+        self.assertEqual(self.harness.store.list(), [])
+
     async def test_disconnect_during_adjacent_archive_reaches_idle_without_a_pending_finish(self):
         source_bytes = b"ABCDEFGHIJ"
         imported = await self._import("story.txt", source_bytes, "utf-8")

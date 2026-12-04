@@ -163,6 +163,22 @@ class RelayAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(dropped)
         self.assertEqual(self.phone.sent, [])
 
+    async def test_device_reappearance_notifies_the_app_to_retry_clear(self):
+        seen = []
+
+        async def on_event(event, payload):
+            seen.append((event, payload.get("target_generation")))
+
+        self.relay.on_event = on_event
+        for devices in ([{"slotId": "slot"}], [], [{"slotId": "slot"}]):
+            self.relay._handle_frame({"type": "message", "clientId": "phone", "data": {
+                "t": "ev", "ev": "devices.snapshot", "devices": devices,
+            }})
+            await asyncio.sleep(0)
+        self.assertEqual(seen, [
+            ("output_target_ready", 0), ("output_target_lost", None), ("output_target_ready", 1),
+        ])
+
     async def test_clear_must_be_acknowledged_before_returning_success(self):
         self.phone.auto_clear_ack = False
         frame = self.ops.clear('phone', 'slot', 0)

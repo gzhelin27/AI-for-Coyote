@@ -2013,7 +2013,17 @@ class AppState:
         elif event == "client_attached" and not self.auto_opened:
             # 首次配对成功：AI 主动开场（挑逗 + 第一个轻微试探）
             self.auto_opened = True
-            asyncio.create_task(self._auto_open_and_broadcast())
+            asyncio.create_task(self._auto_open_and_broadcast(self.relay.output_target_generation))
+        if event == "output_target_ready":
+            async with self.timeline_transition_lock:
+                if (payload.get("target_generation") == self.relay.output_target_generation
+                        and any(self.loop.output_coordinator.pending(channel).clear_required
+                                for channel in ("A", "B"))):
+                    try:
+                        await self.loop.on_client_disconnected(preserve_novel=True)
+                    finally:
+                        await self.broadcast()
+                    return
         if event in ("client_disconnected", "disconnected", "output_target_lost"):
             AppState._block_disconnected_output(self)
             async with self.timeline_transition_lock:
@@ -2025,16 +2035,19 @@ class AppState:
                 else:
                     planning = self._cancel_story_planning_now()
             await self._settle_story_planning(planning)
-            async with self.timeline_transition_lock:
-                try:
-                    await self.loop.on_client_disconnected()
-                finally:
-                    await self.set_sensors(False)
-            self.logger.warning("设备控制链中断，已暂停输出并请求清零")
+            try:
+                async with self.timeline_transition_lock:
+                    try:
+                        await self.loop.on_client_disconnected(preserve_novel=True)
+                    finally:
+                        await self.set_sensors(False)
+                self.logger.warning("设备控制链中断，已暂停输出并请求清零")
+            finally:
+                await self.broadcast()
+            return
         await self.broadcast()
 
-    async def _auto_open_and_broadcast(self) -> None:
-        generation = self.relay.output_target_generation
+    async def _auto_open_and_broadcast(self, generation: int) -> None:
         try:
             # 配对成功后缓 3 秒再开场，给玩家反应时间
             await asyncio.sleep(3)

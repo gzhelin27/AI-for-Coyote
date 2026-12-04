@@ -758,7 +758,9 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
                 ).clear_required
             )
 
-        await self.state.on_relay_event("client_disconnected", {})
+        self.assertEqual(self.harness.loop.build_state()["output_clear_pending"], {"A": True, "B": True})
+        self.state.relay.output_target_generation = 2
+        await self.state.on_relay_event("output_target_ready", {"target_generation": 2})
         self.assertEqual(
             self.harness.controller.to_state().status,
             SessionStatus.PAUSED,
