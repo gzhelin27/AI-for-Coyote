@@ -1042,7 +1042,8 @@ class SessionController:
                 session_id=session_id,
                 seed=self.seed,
                 plot_events=tuple(self._plot_events),
-                cycles=self._completed_cycle_records(),
+                cycles=self._archive_cycle_records(),
+                records_interruptions=True,
             )
             manifest = self._completed_manifest(
                 replay_id=replay_id,
@@ -1682,8 +1683,8 @@ class SessionController:
         ):
             raise RuntimeError("output clear was not confirmed")
 
-    def _completed_cycle_records(self) -> tuple[CycleRecord, ...]:
-        records = [record for record in self._cycle_records.values() if record.completed]
+    def _archive_cycle_records(self) -> tuple[CycleRecord, ...]:
+        records = list(self._cycle_records.values())
         return tuple(
             record
             for _, record in sorted(

@@ -66,6 +66,7 @@ class _CycleAttempt:
     raw_duration_ms: int
     effective_strength: int
     raw_completed: bool = False
+    accepted: bool = False
     gap_tenths: int = 0
     planned_gap_ms: int = 0
     gap_started_ms: int | None = None
@@ -439,6 +440,8 @@ class ChannelCycleRunner:
                     )
                     return
 
+                attempt.accepted = True
+                attempt.active_start_offset_ms = self._now_ms()
                 self._needs_activation = False
                 self._resolve_startup(startup)
 
@@ -625,6 +628,10 @@ class ChannelCycleRunner:
             actual_gap_ms=actual_gap_ms,
             completed=completed,
             interruption_reason=interruption_reason,
+            interrupted_after_ms=(
+                min(attempt.raw_duration_ms, max(0, self._now_ms() - attempt.active_start_offset_ms))
+                if attempt.accepted and not completed else None
+            ),
         )
 
     async def _deliver_record(self, record: CycleRecord) -> None:

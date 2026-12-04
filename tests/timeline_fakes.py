@@ -397,6 +397,7 @@ def make_replay_bundle(gap_tenths: Sequence[int], status: str) -> SimpleNamespac
         seed=7,
         plot_events=(),
         cycles=cycles,
+        records_interruptions=True,
     )
     return SimpleNamespace(manifest=manifest, timeline=timeline)
 
@@ -512,7 +513,9 @@ class FakeTimelineGameLoop:
                             "channel": channel,
                             "pattern": action["pattern"],
                             "effective_strength": self.safety.current[channel],
-                            "duration_ms": len(self.frames[action["pattern"]]) * 100,
+                            "duration_ms": action.get(
+                                "_replay_prefix_ms", len(self.frames[action["pattern"]]) * 100
+                            ),
                         },
                     }
                 )
@@ -1078,6 +1081,7 @@ class ReplayHarness:
                 seed=71,
                 plot_events=(),
                 cycles=tuple(cycles),
+                records_interruptions=True,
             ),
         )
         self.sleeper = ControlledSleeper() if controlled else AdvancingSleeper()

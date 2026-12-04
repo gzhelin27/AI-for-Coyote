@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from .config import reload_character
 from .device_ops import CHANNEL, DeviceOps
 from .output_coordinator import (
+    OutputOwnership,
     DeviceOutputCoordinator,
     OutputIntentKind,
     TransportOutcome,
@@ -2798,6 +2799,17 @@ class GameLoop:
         if _clear_ownership is None:
             return await self.execute_actions([action])
         return await self.execute_actions([action], _clear_ownership=_clear_ownership)
+
+    async def clear_replay_prefix(self, channel: str, generation: int) -> int:
+        """Clear one recorded interruption while preserving the replay's ownership."""
+        coordinator = self.output_coordinator
+        if not coordinator.is_current(channel, generation):
+            raise RuntimeError("replay output owner changed before recorded clear")
+        ownership = OutputOwnership(coordinator, (channel,))
+        result = await self.clear_output(channel, _clear_ownership=ownership)
+        if not result[0] or result[1] or not ownership.is_current():
+            raise RuntimeError("recorded clear was not confirmed by the current replay owner")
+        return coordinator.generation(channel)
 
     def _effective_result(self, action: dict, cmd: dict) -> dict:
         """返回适合时间线记账的生效值；设备原始帧不得泄漏到结果。"""

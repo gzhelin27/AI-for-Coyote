@@ -323,6 +323,11 @@ class SafetyManager:
         frames = meta.get("frames")
         if not isinstance(frames, list) or not frames:
             raise SafetyError(f"波形 {pattern!r} 没有可播放帧")
+        prefix_ms = a.get("_replay_prefix_ms")
+        if prefix_ms is not None:
+            if type(prefix_ms) is not int or prefix_ms < 100 or prefix_ms % 100:
+                raise SafetyError("回放波形前缀必须为完整帧")
+            frames = frames[:prefix_ms // 100]
         return (
             True,
             f"{ch} 通道波形「{pattern}」({meta['waveform']})，单周期 {len(frames) * 100}ms",

@@ -12,7 +12,7 @@ from backend.timeline.models import (
     SessionStatus,
 )
 from backend.timeline.session import PlannedSessionArchive
-from tests.timeline_fakes import SessionHarness, make_replay_bundle
+from tests.timeline_fakes import ReplayHarness, SessionHarness, make_replay_bundle
 
 
 class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
@@ -96,6 +96,8 @@ class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("A", controller.runners)
         self.assertIn("B", controller.runners)
         self.assertEqual(controller.clear_calls, ["B", "A"])
+        self.assertFalse(controller.recorded_cycles[0].completed)
+        self.assertEqual(controller.recorded_cycles[0].interrupted_after_ms, 0)
 
     async def test_manual_planned_advance_failure_keeps_prior_cursor_and_pauses_with_clear_output(self):
         controller = SessionHarness.create(seed=73)
@@ -539,6 +541,26 @@ class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(controller.clear_calls, [None, None, None])
         self.assertEqual(controller.store.list(), [])
 
+    async def test_mid_cycle_pause_round_trips_replay_prefix(self):
+        controller = SessionHarness.create(seed=76)
+        self.addAsyncCleanup(controller.close)
+        await controller.start_live()
+        await controller.begin_partial_cycle("A")
+        controller.clock.advance(150)
+        await controller.pause(manual_elapsed_ms=2000)
+        finished = await controller.finish()
+        bundle = controller.store.load(finished.replay_id)
+        first = bundle.timeline.cycles[0]
+        self.assertFalse(first.completed)
+        self.assertEqual(first.interrupted_after_ms, 150)
+        self.assertTrue(bundle.timeline.records_interruptions)
+        replay = ReplayHarness(bundle.timeline.cycles)
+        self.addAsyncCleanup(replay.close)
+        await replay.player.start()
+        await replay.player.wait()
+        self.assertEqual(replay.executor.requested_cycle_actions[0]["_replay_prefix_ms"], 100)
+        self.assertTrue(replay.player.adjusted)
+
     async def test_finish_saves_generated_gaps_without_manual_pause_time(self):
         controller = SessionHarness.create(seed=9)
         self.addAsyncCleanup(controller.close)
@@ -550,7 +572,7 @@ class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
         summary = await controller.finish()
 
         timeline = controller.store.load(summary.replay_id).timeline
-        self.assertEqual([cycle.gap_tenths for cycle in timeline.cycles], [0, 7, 20])
+        self.assertEqual([cycle.gap_tenths for cycle in timeline.cycles if cycle.completed], [0, 7, 20])
         self.assertTrue(
             all(cycle.active_start_offset_ms < 600000 for cycle in timeline.cycles)
         )
@@ -569,7 +591,7 @@ class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
         cycles = controller.store.load(summary.replay_id).timeline.cycles
 
         self.assertEqual(
-            [cycle.active_start_offset_ms for cycle in cycles],
+            [cycle.active_start_offset_ms for cycle in cycles if cycle.completed],
             [0, 200, 540],
         )
 
@@ -603,7 +625,7 @@ class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
         summary = await controller.finish()
 
         cycles = controller.store.load(summary.replay_id).timeline.cycles
-        self.assertEqual([cycle.gap_tenths for cycle in cycles], [7, 20])
+        self.assertEqual([cycle.gap_tenths for cycle in cycles if cycle.completed], [7, 20])
         self.assertEqual(controller.gap_rngs["A"].calls, 2)
         self.assertEqual(
             len({(cycle.channel, cycle.cycle_index) for cycle in cycles}),
@@ -624,7 +646,7 @@ class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
         summary = await controller.finish()
 
         cycles = controller.store.load(summary.replay_id).timeline.cycles
-        self.assertEqual(len(cycles), 1)
+        self.assertEqual(len([cycle for cycle in cycles if cycle.completed]), 1)
         self.assertEqual(cycles[0].gap_tenths, 7)
 
     async def test_repeated_pause_and_disconnect_do_not_repeat_clear_or_save(self):

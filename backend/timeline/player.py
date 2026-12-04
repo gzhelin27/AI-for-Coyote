@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from heapq import heappop, heappush
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -108,8 +109,8 @@ class RecordedCyclePlayer:
             started = self._started_cycles.get(channel)
             if self._running and started is not None:
                 ordered_index, record, effective_strength = started
-                raw_end = record.active_start_offset_ms + record.raw_duration_ms
-                gap_end = raw_end + record.actual_gap_ms
+                raw_end = record.active_start_offset_ms + self._waveform_duration_ms(record)
+                gap_end = self._recorded_end(record)
                 if now_ms < raw_end:
                     phase = "cycle"
                 elif now_ms < gap_end:
@@ -168,11 +169,17 @@ class RecordedCyclePlayer:
         if not isinstance(timeline, Timeline):
             raise TypeError("replay must provide a Timeline")
 
-        completed = [cycle for cycle in timeline.cycles if cycle.completed]
-        self._ordered_cycles = self._order_cycles(completed)
+        playable = [cycle for cycle in timeline.cycles
+                    if cycle.completed or (cycle.interrupted_after_ms or 0) >= 100]
+        self._ordered_cycles = self._order_cycles(playable)
         self._task = None
         self._cursor = 0
-        self._adjusted = False
+        # Before boundaries were recorded, archives could omit partial cycles.
+        # An enqueue receipt still cannot prove which frames the device emitted.
+        self._adjusted = (
+            (manifest is not None and not timeline.records_interruptions)
+            or any(not cycle.completed for cycle in timeline.cycles)
+        )
         self._loaded = True
         self._running = False
         self._paused = False
@@ -279,13 +286,22 @@ class RecordedCyclePlayer:
 
     async def _run(self) -> None:
         try:
-            while self._cursor < len(self._ordered_cycles):
+            pending_clears: list[tuple[int, int]] = []
+            while self._cursor < len(self._ordered_cycles) or pending_clears:
+                if pending_clears and (
+                    self._cursor == len(self._ordered_cycles)
+                    or pending_clears[0][0] <= self._ordered_cycles[self._cursor].active_start_offset_ms
+                ):
+                    offset, index = heappop(pending_clears)
+                    await self._sleep_until(offset)
+                    await self._clear_interruption(index)
+                    continue
                 ordered_index = self._cursor
-                record = self._ordered_cycles[self._cursor]
-                remaining_ms = record.active_start_offset_ms - self._active_now_ms()
-                if remaining_ms > 0:
-                    await self._sleeper.sleep(remaining_ms)
+                record = self._ordered_cycles[ordered_index]
+                await self._sleep_until(record.active_start_offset_ms)
                 effective_strength = await self._play_cycle(record)
+                if record.interrupted_after_ms is not None:
+                    heappush(pending_clears, (self._recorded_end(record), ordered_index))
                 self._started_cycles[record.channel] = (
                     ordered_index,
                     record,
@@ -318,6 +334,26 @@ class RecordedCyclePlayer:
                 raise
             raise self._failure from exc
 
+    async def _sleep_until(self, offset_ms: int) -> None:
+        remaining_ms = offset_ms - self._active_now_ms()
+        if remaining_ms > 0:
+            await self._sleeper.sleep(remaining_ms)
+
+    async def _clear_interruption(self, index: int) -> None:
+        channel = self._ordered_cycles[index].channel
+        started = self._started_cycles.get(channel)
+        if started is None or started[0] != index:
+            return
+        clear = getattr(self._executor, "clear_replay_prefix", None)
+        if callable(clear) and self._owner_generations is not None:
+            self._owner_generations[channel] = await clear(channel, self._owner_generations[channel])
+        else:
+            action = {"op": "clear", "channel": channel}
+            executed, dropped = await self._executor.clear_output(channel)
+            if dropped or self._effective_for(executed, action) is None:
+                raise ReplayPlaybackError("recorded interruption clear was not confirmed")
+        self._started_cycles.pop(channel, None)
+
     async def _play_cycle(self, record: CycleRecord) -> int:
         authoritative_hash = self._authoritative_waveform_hash(record.pattern)
         if authoritative_hash is None:
@@ -338,6 +374,9 @@ class RecordedCyclePlayer:
                 "pattern": record.pattern,
             },
         ]
+        duration_ms = self._waveform_duration_ms(record)
+        if record.interrupted_after_ms is not None:
+            actions[1]["_replay_prefix_ms"] = duration_ms
         try:
             execute_timeline = getattr(
                 self._executor, "execute_timeline_actions", None
@@ -375,7 +414,7 @@ class RecordedCyclePlayer:
             "channel": record.channel,
             "pattern": record.pattern,
             "effective_strength": record.effective_strength,
-            "duration_ms": record.raw_duration_ms,
+            "duration_ms": duration_ms,
         }
         if strength_result is None or any(
             strength_result.get(key) != value
@@ -448,16 +487,20 @@ class RecordedCyclePlayer:
             self._active_elapsed_ms = self._active_now_ms()
             self._segment_started_at = None
 
+    @staticmethod
+    def _waveform_duration_ms(record: CycleRecord) -> int:
+        if record.interrupted_after_ms is not None:
+            return record.interrupted_after_ms // 100 * 100
+        return record.raw_duration_ms
+
+    @staticmethod
+    def _recorded_end(record: CycleRecord) -> int:
+        elapsed = (record.interrupted_after_ms if record.interrupted_after_ms is not None
+                   else record.raw_duration_ms + record.actual_gap_ms)
+        return record.active_start_offset_ms + elapsed
+
     def _playback_end_offset_ms(self) -> int:
-        return max(
-            (
-                cycle.active_start_offset_ms
-                + cycle.raw_duration_ms
-                + cycle.actual_gap_ms
-                for cycle in self._ordered_cycles
-            ),
-            default=0,
-        )
+        return max((self._recorded_end(cycle) for cycle in self._ordered_cycles), default=0)
 
     def _rewind_interrupted_cycles(self) -> None:
         interrupted = [
@@ -466,7 +509,10 @@ class RecordedCyclePlayer:
             if (
                 record.active_start_offset_ms
                 <= self._active_elapsed_ms
-                < record.active_start_offset_ms + record.raw_duration_ms
+                < record.active_start_offset_ms + (
+                    record.interrupted_after_ms if record.interrupted_after_ms is not None
+                    else record.raw_duration_ms
+                )
             )
         ]
         if interrupted:

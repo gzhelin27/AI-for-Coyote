@@ -217,6 +217,7 @@ class CycleRecord:
     actual_gap_ms: int
     completed: bool
     interruption_reason: str | None
+    interrupted_after_ms: int | None = None
 
     def __post_init__(self) -> None:
         _require_channel(self.channel)
@@ -238,6 +239,10 @@ class CycleRecord:
             raise ValueError("completed must be a boolean")
         if self.interruption_reason is not None and (not isinstance(self.interruption_reason, str) or not self.interruption_reason):
             raise ValueError("interruption_reason must be a non-empty string when provided")
+        if self.interrupted_after_ms is not None:
+            _require_non_negative_int(self.interrupted_after_ms, "interrupted_after_ms")
+            if self.completed or self.interrupted_after_ms > self.raw_duration_ms:
+                raise ValueError("interrupted duration must be within an incomplete raw cycle")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -255,13 +260,17 @@ class CycleRecord:
             "actual_gap_ms": self.actual_gap_ms,
             "completed": self.completed,
             "interruption_reason": self.interruption_reason,
+            **({"interrupted_after_ms": self.interrupted_after_ms}
+               if self.interrupted_after_ms is not None else {}),
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CycleRecord:
         data = _require_mapping(data, "cycle record")
         try:
-            return cls(**{field: data[field] for field in cls.__dataclass_fields__})
+            fields = {field: data[field] for field in cls.__dataclass_fields__
+                      if field != "interrupted_after_ms"}
+            return cls(**fields, interrupted_after_ms=data.get("interrupted_after_ms"))
         except KeyError as exc:
             raise ValueError(f"cycle record is missing {exc.args[0]}") from exc
 
@@ -273,6 +282,7 @@ class Timeline:
     seed: int
     plot_events: tuple[PlotEvent, ...]
     cycles: tuple[CycleRecord, ...]
+    records_interruptions: bool = False
 
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:
@@ -285,6 +295,8 @@ class Timeline:
             raise ValueError("plot_events must be a tuple of PlotEvent values")
         if not isinstance(self.cycles, tuple) or not all(isinstance(cycle, CycleRecord) for cycle in self.cycles):
             raise ValueError("cycles must be a tuple of CycleRecord values")
+        if not isinstance(self.records_interruptions, bool):
+            raise ValueError("records_interruptions must be a boolean")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -293,6 +305,7 @@ class Timeline:
             "seed": self.seed,
             "plot_events": [event.to_dict() for event in self.plot_events],
             "cycles": [cycle.to_dict() for cycle in self.cycles],
+            **({"records_interruptions": True} if self.records_interruptions else {}),
         }
 
     @classmethod
@@ -309,6 +322,7 @@ class Timeline:
             seed=data.get("seed"),
             plot_events=tuple(PlotEvent.from_dict(event) for event in events),
             cycles=tuple(CycleRecord.from_dict(cycle) for cycle in cycles),
+            records_interruptions=data.get("records_interruptions", False),
         )
 
 

@@ -28,6 +28,29 @@ class RecordedCyclePlayerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(harness.player.adjusted)
 
+    async def test_partial_cycle_replays_whole_frames_and_clears_before_next_cycle(self):
+        first = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=0)
+        partial = replace(first, completed=False, interruption_reason="pause",
+                          interrupted_after_ms=150)
+        second = replace(first, cycle_index=2, active_start_offset_ms=180)
+        harness = ReplayHarness([partial, second])
+        self.addAsyncCleanup(harness.close)
+        await harness.player.start()
+        await harness.player.wait()
+        self.assertEqual(harness.executor.requested_cycle_actions[0]["_replay_prefix_ms"], 100)
+        self.assertEqual(harness.executor.clear_calls, ["A", None])
+        self.assertEqual(harness.sleeper.sleep_calls, [150, 30, 200])
+        self.assertTrue(harness.player.adjusted)
+
+    async def test_legacy_archive_is_adjusted_even_if_all_stored_cycles_are_complete(self):
+        harness = ReplayHarness.from_strength(original=20, current_cap=40)
+        self.addAsyncCleanup(harness.close)
+        harness.bundle.timeline = replace(harness.bundle.timeline, records_interruptions=False)
+        harness.player.load(harness.bundle)
+        await harness.player.start()
+        await harness.player.wait()
+        self.assertTrue(harness.player.adjusted)
+
     async def test_empty_replay_runs_terminal_clear(self):
         harness = ReplayHarness([])
         self.addAsyncCleanup(harness.close)
