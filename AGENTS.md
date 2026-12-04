@@ -1,5 +1,9 @@
 # AI-for-Coyote Project Memory
 
+## 本机开发与运行
+
+本项目的开发、测试、数据存储和实际运行全程都在同一台本机完成。工作树和运行目录都是本机目录。默认直接向用户汇报进度、验证结果和回退信息；仅在用户明确要求时准备跨机器交接说明。
+
 ## Authority and scope
 
 - The user has delegated routine Git management for this project to Codex: remotes, branches, worktrees, commits, tags, and pushes to the user's fork may be handled without repeated confirmation.
