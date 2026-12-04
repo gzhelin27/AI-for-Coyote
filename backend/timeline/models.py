@@ -202,6 +202,23 @@ class PlotEvent:
 
 
 @dataclass(frozen=True)
+class CycleStrengthChange:
+    offset_ms: int
+    requested_strength: int
+    effective_strength: int
+
+    def __post_init__(self) -> None:
+        _require_non_negative_int(self.offset_ms, "strength change offset_ms")
+        _required_strength(self.requested_strength, "requested_strength")
+        _required_strength(self.effective_strength, "effective_strength")
+
+    @classmethod
+    def from_dict(cls, value: object) -> CycleStrengthChange:
+        data = _require_mapping(value, "cycle strength change")
+        return cls(data["offset_ms"], data["requested_strength"], data["effective_strength"])
+
+
+@dataclass(frozen=True)
 class CycleRecord:
     channel: str
     cycle_index: int
@@ -218,6 +235,7 @@ class CycleRecord:
     completed: bool
     interruption_reason: str | None
     interrupted_after_ms: int | None = None
+    strength_changes: tuple[CycleStrengthChange, ...] = ()
 
     def __post_init__(self) -> None:
         _require_channel(self.channel)
@@ -243,6 +261,8 @@ class CycleRecord:
             _require_non_negative_int(self.interrupted_after_ms, "interrupted_after_ms")
             if self.completed or self.interrupted_after_ms > self.raw_duration_ms:
                 raise ValueError("interrupted duration must be within an incomplete raw cycle")
+        if any(before.offset_ms > after.offset_ms for before, after in zip(self.strength_changes, self.strength_changes[1:])):
+            raise ValueError("cycle strength changes must be in time order")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -262,6 +282,10 @@ class CycleRecord:
             "interruption_reason": self.interruption_reason,
             **({"interrupted_after_ms": self.interrupted_after_ms}
                if self.interrupted_after_ms is not None else {}),
+            **({"strength_changes": [
+                {"offset_ms": change.offset_ms, "requested_strength": change.requested_strength,
+                 "effective_strength": change.effective_strength} for change in self.strength_changes
+            ]} if self.strength_changes else {}),
         }
 
     @classmethod
@@ -269,8 +293,12 @@ class CycleRecord:
         data = _require_mapping(data, "cycle record")
         try:
             fields = {field: data[field] for field in cls.__dataclass_fields__
-                      if field != "interrupted_after_ms"}
-            return cls(**fields, interrupted_after_ms=data.get("interrupted_after_ms"))
+                      if field not in ("strength_changes", "interrupted_after_ms")}
+            changes = data.get("strength_changes", [])
+            if not isinstance(changes, list):
+                raise ValueError("cycle strength_changes must be a list")
+            return cls(**fields, interrupted_after_ms=data.get("interrupted_after_ms"),
+                       strength_changes=tuple(CycleStrengthChange.from_dict(item) for item in changes))
         except KeyError as exc:
             raise ValueError(f"cycle record is missing {exc.args[0]}") from exc
 

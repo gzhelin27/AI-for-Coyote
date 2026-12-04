@@ -1,4 +1,5 @@
 import { normalizeVideoState, type VideoSource, type VideoState } from './videoTypes';
+import type { OutputChannel } from './types';
 
 function errorText(body: unknown, fallback: string): string {
   if (body && typeof body === 'object' && 'detail' in body && typeof body.detail === 'string') return body.detail;
@@ -26,6 +27,11 @@ export const videoApi = {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source_id: sourceId }) }));
   },
   async state(): Promise<VideoState> { return normalizeVideoState(await request('/api/video/state')); },
+  async setOutputMultiplier(sessionId: string, channel: OutputChannel, percent: number): Promise<VideoState> {
+    return normalizeVideoState(await request(`/api/video/sessions/${encodeURIComponent(sessionId)}/output-multiplier`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel, output_percent: percent }),
+    }));
+  },
   async stop(sessionId: string): Promise<void> {
     await request(`/api/video/sessions/${encodeURIComponent(sessionId)}/stop`, { method: 'POST', keepalive: true });
   },

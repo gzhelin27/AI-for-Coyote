@@ -1,5 +1,6 @@
 import PresentationPreview from "./PresentationPreview";
 import PresentationControls from "./PresentationControls";
+import OutputMultiplier from "./OutputMultiplier";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mapStoryError, storyErrorMessage } from "../api";
 import { refreshAppState } from "../stateRefresh";
@@ -251,6 +252,14 @@ export default function ChatPanel() {
       {reconstructedMessages.filter((message) => !presentation || !novelActive || message.kind !== "novel" || message.id === novelBubbleId(storySession?.hash_prefix ?? "", storySession?.chapter_id ?? "", storySession?.current_scene_id ?? "")).map((message, index) => <ChatBubble key={message.id ?? `${message.role}:${index}`} message={message} />)}
     </div>)}
     {showConversation && (!presentation || novelActive) && <div className="flex-none border-t border-line p-3">
+      {timeline?.sessionId && storySession && typeof storySession.output_percent === "object" && ["running", "paused"].includes(storySession.status) && <div className="mb-2 grid gap-2 sm:grid-cols-2">
+        {(["A", "B"] as const).map(channel => <OutputMultiplier key={`${timeline.sessionId}-${channel}`}
+          channel={channel} percent={storySession.output_percent?.[channel] ?? 100} disabled={novelPending}
+          apply={async percent => {
+            await api.storyOutputMultiplier(timeline.sessionId!, channel, percent);
+            await refreshAppState();
+          }} />)}
+      </div>}
       {novelActive && presentation && <div aria-label="双通道输出状态" className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">{(["A", "B"] as const).map((channel) => <span key={channel}>{channel} · {output[channel].pattern} · 强度 {output[channel].strength}</span>)}</div>}
       {novelActive && presentation ? <PresentationControls status={storySession?.status} page={(storySession?.current_unit_index ?? 0) + 1} total={storySession?.total_unit_count ?? 0} disabled={controlsDisabled} onPrevious={() => void runNovelAction(() => api.storyPrevious())} onNext={() => void nextNovelUnit()} onPause={() => void runNovelAction(() => api.storyPause())} onResume={() => void runNovelAction(() => api.storyResume("current"))} onFinish={() => void finishNovel()} /> : novelActive ? <NovelControls status={storySession?.status} hasNextUnit={storySession?.has_next === true} hasFollowingChapter={hasFollowingChapter} preparingNextChapter={novelPending && storySession?.has_next === false && hasFollowingChapter} disabled={controlsDisabled} onNext={() => void nextNovelUnit()} onPause={() => void runNovelAction(() => api.storyPause())} onResume={() => void runNovelAction(() => api.storyResume("current"))} onFinish={() => void finishNovel()} /> : <div className="flex items-end gap-2"><textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); } }} placeholder="输入你想对 AI 说的话…（Enter 发送，Shift+Enter 换行）" rows={2} disabled={busy} className="min-h-[58px] flex-1 resize-none rounded-lg border border-line bg-ink3 px-3 py-2 text-[13px] text-text outline-none placeholder:text-faint focus:border-accent disabled:opacity-60" /><button onClick={() => void send()} disabled={busy || !input.trim()} className="h-[58px] rounded-lg bg-accent px-4 text-[13px] font-semibold text-ink transition-opacity disabled:cursor-not-allowed disabled:opacity-40">{busy ? "生成中…" : "发送"}</button></div>}
       {(sendError || novelError || preparationError) && <div className="mt-1.5 text-[11px] text-bad">{sendError || novelError || preparationError}</div>}

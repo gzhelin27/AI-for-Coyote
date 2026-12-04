@@ -10,6 +10,7 @@ from backend.timeline.cycle_runner import RunnerPhase
 from backend.timeline.models import ChannelDirective, CycleGapPolicy, DirectiveMode, PlotEvent, SessionStatus
 from backend.timeline.session import PlannedSessionArchive, SessionController
 from tests.test_game_loop_timeline import make_game_loop_for_test, relay_output_operations
+from tests.timeline_fakes import SequenceGapRandom
 
 
 class ManualNextOutputTests(unittest.IsolatedAsyncioTestCase):
@@ -72,6 +73,62 @@ class ManualNextOutputTests(unittest.IsolatedAsyncioTestCase):
         for record in interrupted:
             self.assertFalse(record.completed)
             self.assertEqual(record.interruption_reason, "event_change")
+
+    async def test_output_multiplier_updates_active_and_following_units(self):
+        await self.start(b_mode=DirectiveMode.KEEP)
+        self.h.clock.advance(30)
+        await self.controller.set_output_multiplier("A", 105)
+        self.assertEqual(self.h.safety.current, {"A": 21, "B": 18})
+        await self.controller.set_output_multiplier("B", 95)
+        await self.controller.advance_manual_planned()
+        self.assertEqual(self.h.safety.current, {"A": 25, "B": 17})
+        record = self.controller.recorded_cycles[0]
+        self.assertEqual([(change.offset_ms, change.requested_strength, change.effective_strength)
+                          for change in record.strength_changes], [(30, 21, 21)])
+        await self.controller.set_output_multiplier("A", 95)
+        self.assertEqual(self.h.safety.current, {"A": 25, "B": 17})
+        await self.controller.pause()
+        self.assertEqual(self.h.safety.current, {"A": 0, "B": 0})
+        await self.controller.set_output_multiplier("A", 50)
+        self.assertEqual(self.h.safety.current, {"A": 0, "B": 0})
+        await self.controller.resume_planned(1)
+        self.assertEqual(self.h.safety.current, {"A": 15, "B": 17})
+
+    async def test_late_multiplier_confirmation_is_saved_with_the_previous_cycle(self):
+        await self.start()
+        runner = self.controller.runners["A"]
+        runner._rng = SequenceGapRandom((0,))
+        execute = runner._executor.execute
+        submitted, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_ack(actions):
+            if actions == [{"op": "hold_strength", "channel": "A", "value": 22}]:
+                submitted.set()
+                await release.wait()
+            return await execute(actions)
+
+        runner._executor.execute = delayed_ack
+        self.h.clock.advance(30)
+        adjustment = asyncio.create_task(self.controller.set_output_multiplier("A", 110))
+        try:
+            await asyncio.wait_for(submitted.wait(), 1)
+            self.h.clock.advance(70)
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertTrue(runner._active_attempt.raw_completed)
+            self.assertFalse(any(c.channel == "A" for c in self.controller.recorded_cycles))
+            self.h.clock.advance(30)
+        finally:
+            release.set()
+            await asyncio.wait_for(adjustment, 1)
+        for _ in range(30):
+            if any(c.channel == "A" for c in self.controller.recorded_cycles):
+                break
+            await asyncio.sleep(0)
+        cycle = next(c for c in self.controller.recorded_cycles if c.channel == "A")
+        self.assertEqual(cycle.cycle_index, 1)
+        self.assertEqual([(c.offset_ms, c.effective_strength) for c in cycle.strength_changes],
+                         [(130, 22)])
 
     async def test_next_preserves_strength_under_runtime_step_limit(self):
         self.h.safety.max_step = 10
@@ -150,6 +207,24 @@ class ManualNextOutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(advanced.channels["A"].phase, "cycle")
         self.assertEqual(advanced.channels["A"].pattern, "next")
         self.assertEqual(self.h.safety.current["A"], 25)
+
+    async def test_multiplier_in_gap_sends_strength_without_starting_waveform(self):
+        self.h.safety.dry_run = False  # The relay is a synchronous in-memory fake.
+        self.h.cycle_rngs["B"].feed((10,))
+        await self.start()
+        self.h.clock.advance(100)
+        for _ in range(20):
+            if all(runner.state().phase is RunnerPhase.GAP for runner in self.controller.runners.values()):
+                break
+            await asyncio.sleep(0)
+        self.assertTrue(all(runner.state().phase is RunnerPhase.GAP for runner in self.controller.runners.values()))
+        self.h.safety.pulse_until.update(A=0, B=0)
+        self.h.relay.sent_frames.clear()
+        await self.controller.set_output_multiplier("A", 110)
+        await self.controller.set_output_multiplier("B", 110)
+        self.assertCountEqual(relay_output_operations(self.h.relay.sent_frames),
+                              [("strength_delta", 0, 2), ("strength_delta", 1, 2)])
+        self.assertFalse(self.h.loop.loop_tasks)
 
     async def test_next_preserves_keep_channel_while_replacing_set_channel(self):
         await self.start(b_mode=DirectiveMode.KEEP)

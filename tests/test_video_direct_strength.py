@@ -3,6 +3,7 @@ import asyncio
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from backend.output_coordinator import OutputIntentKind
 from backend.video.csv_timeline import parse_video_csv
@@ -67,6 +68,53 @@ class VideoDirectStrengthTests(unittest.IsolatedAsyncioTestCase):
         self.h.safety.app_caps['A']=23
         await self.play(60)
         self.assertEqual(self.output.snapshot('A').strength,23)
+
+    async def test_output_multiplier_uses_original_targets_and_current_caps(self):
+        self.h.safety.user_caps['A'] = 25
+        await self.play(23, 13)
+        self.session.set_output_multiplier('A', 110)
+        await self.session.flush()
+        self.assertEqual(self.h.safety.current, {'A': 25, 'B': 13})
+        self.assertEqual(self.session.state()['channels']['A']['target'], 23)
+        self.session.set_output_multiplier('B', 95)
+        await self.session.flush()
+        self.assertEqual(self.h.safety.current, {'A': 25, 'B': 12})
+        self.assertEqual(self.session.state()['output_percent'], {'A': 110, 'B': 95})
+
+    async def test_disabled_channel_with_nonzero_csv_target_is_silent(self):
+        await self.h.loop.set_channel_enabled('A', False)
+        await self.play(23, 13)
+        self.assertEqual(self.session.status, 'playing')
+        self.assertEqual(self.h.safety.current, {'A': 0, 'B': 13})
+        self.assertEqual(self.session.state()['channels']['A']['reason'], '通道已关闭')
+        self.assertEqual(self.session.state()['channels']['A']['capped_target'], 0)
+
+    async def test_lower_multiplier_retires_unsent_increase_on_other_channel(self):
+        await self.play(20, 20)
+        entered, released = asyncio.Event(), asyncio.Event()
+        original = self.output.set_strength
+        sent = []
+
+        async def gated(channel, target, **kwargs):
+            receipt = await original(channel, target, **kwargs)
+            sent.append((channel, target))
+            if (channel, target) == ('A', 30):
+                entered.set()
+                await released.wait()
+            return receipt
+
+        with patch.object(self.output, 'set_strength', side_effect=gated):
+            self.session.set_output_multiplier('A', 150)
+            self.session.set_output_multiplier('B', 150)
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=1)
+                self.session.set_output_multiplier('A', 50)
+                self.session.set_output_multiplier('B', 50)
+            finally:
+                released.set()
+            await self.session.flush()
+        self.assertEqual(sent, [('A', 30), ('A', 10), ('B', 10)])
+        self.assertEqual(self.session.status, 'playing')
 
     async def test_paused_owner_cannot_authorize_direct_strength(self):
         await self.play()

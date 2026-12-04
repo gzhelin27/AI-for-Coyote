@@ -42,7 +42,11 @@ function harness(overrides = {}) {
     useRef(value) { const index = cursor++; if (!(index in slots)) slots[index] = { current: value }; return slots[index]; },
     useEffect(effect, deps) { const index = cursor++, old = slots[index]; if (!old || deps.some((value, n) => !Object.is(value, old.deps[n]))) effects.push(() => { old?.cleanup?.(); slots[index] = { deps, cleanup: effect() }; }); },
   };
-  const component = load('../src/components/VideoPlayer.tsx', { react: hooks, '../videoApi': { videoApi: api }, '../videoClock': clock, '../videoTypes': types }).default;
+  const multiplier = load('../src/components/OutputMultiplier.tsx', { react: hooks }).default;
+  const component = load('../src/components/VideoPlayer.tsx', {
+    react: hooks, '../videoApi': { videoApi: api }, '../videoClock': clock, '../videoTypes': types,
+    './OutputMultiplier': { default: multiplier },
+  }).default;
   const nodes = node => node == null ? [] : Array.isArray(node) ? node.flatMap(nodes) : typeof node === 'object' ? [node, ...nodes(node.props?.children)] : [];
   const text = node => node == null ? '' : Array.isArray(node) ? node.map(text).join('') : typeof node === 'object' ? text(node.props?.children) : String(node);
   const render = () => { cursor = 0; tree = component(); nodes(tree).find(node => node.type === 'video').props.ref.current = video; const pending = effects; effects = []; pending.forEach(effect => effect()); };
@@ -60,6 +64,7 @@ function harness(overrides = {}) {
     open() { socket.readyState = 1; socket.onopen(); render(); },
     receive(state) { socket.onmessage({ data: JSON.stringify(state) }); render(); },
     text() { render(); return text(tree); },
+    multiplier(channel) { render(); return nodes(tree).find(node => node.type === multiplier && node.props.channel === channel)?.props; },
     unmount() { active = false; slots.forEach(slot => slot?.cleanup?.()); },
     restore() { if (active) h.unmount(); Object.assign(globalThis, previous); },
   };
@@ -178,6 +183,25 @@ test('video displays direct capped targets without obsolete ramp indicators', as
     assert.match(h.text(), /直接到达限幅目标/);
     assert.match(h.text(), /CSV 目标60限幅目标40已确认强度40/);
     assert.doesNotMatch(h.text(), /缓升|每 2 秒/);
+  } finally { h.restore(); }
+});
+
+test('video multiplier updates the active session without emitting a media clock event', async () => {
+  const calls = [];
+  const h = harness({ async setOutputMultiplier(id, channel, percent) {
+    calls.push([id, channel, percent]);
+    return { ...initial(), output_percent: { ...initial().output_percent, [channel]: percent } };
+  } });
+  try {
+    await prepared(h);
+    assert.equal(h.multiplier('A').percent, 100);
+    assert.equal(h.multiplier('B').percent, 100);
+    await h.multiplier('A').apply(110);
+    await h.multiplier('B').apply(95);
+    assert.deepEqual(calls, [['session-1', 'A', 110], ['session-1', 'B', 95]]);
+    assert.equal(h.multiplier('A').percent, 110);
+    assert.equal(h.multiplier('B').percent, 95);
+    assert.equal(h.socket.sent.length, 0);
   } finally { h.restore(); }
 });
 

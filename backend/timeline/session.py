@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from backend.output_multiplier import DEFAULT_OUTPUT_PERCENT, validate_output_channel, validate_output_percent
+
 from .cycle_runner import ChannelCycleRunner, CycleDirective, RunnerPhase
 from .models import (
     SCHEMA_VERSION,
@@ -216,6 +218,7 @@ class SessionController:
         self._plot_events: list[PlotEvent] = []
         self._cycle_records: dict[tuple[str, int], CycleRecord] = {}
         self._retained: dict[str, CycleDirective] = {}
+        self.output_percent = dict.fromkeys(_CHANNELS, DEFAULT_OUTPUT_PERCENT)
         self._event_cursor = 0
         self._current_event_id: str | None = None
         self._created_at = ""
@@ -390,6 +393,7 @@ class SessionController:
         seed: int,
         cycle_gap_policy: CycleGapPolicy,
         archive: PlannedSessionArchive,
+        output_percent: Mapping[str, int] | None = None,
     ) -> SessionState:
         """Start one validated novel event that advances only on operator input."""
 
@@ -400,6 +404,7 @@ class SessionController:
             cycle_gap_policy=cycle_gap_policy,
             archive=archive,
             manual=True,
+            output_percent=output_percent,
         )
 
     async def _start_planned(
@@ -411,10 +416,13 @@ class SessionController:
         cycle_gap_policy: CycleGapPolicy,
         archive: PlannedSessionArchive,
         manual: bool,
+        output_percent: Mapping[str, int] | None = None,
     ) -> SessionState:
         """Initialize common planned-session state before scheduled or manual dispatch."""
 
         events = tuple(plot_events)
+        output_percent = {channel: validate_output_percent(output_percent[channel])
+                          if output_percent is not None else DEFAULT_OUTPUT_PERCENT for channel in _CHANNELS}
         if not events or not all(isinstance(event, PlotEvent) for event in events):
             raise ValueError("planned session requires PlotEvent values")
         if tuple(event.offset_ms for event in events)[0] != 0 or any(
@@ -459,6 +467,7 @@ class SessionController:
 
             self._set_status(SessionStatus.RUNNING)
             self._mode = "novel"
+            self.output_percent = output_percent
             self._manifest_metadata = metadata
             self.seed = seed
             self.policy = cycle_gap_policy
@@ -615,6 +624,27 @@ class SessionController:
                 prior_cursor=prior_cursor,
                 prior_event_id=prior_event_id,
             )
+
+    async def set_output_multiplier(self, channel: str, percent: int, *, session_id: str | None = None) -> None:
+        channel = validate_output_channel(channel)
+        percent = validate_output_percent(percent)
+        async with self._turn_lock:
+            async with self._lock:
+                if (self._mode != "novel" or not self._planned_manual
+                    or self._status not in (SessionStatus.RUNNING, SessionStatus.PAUSED)
+                    or (session_id is not None and session_id != self._session_id)):
+                    raise RuntimeError("小说阅读会话已改变")
+                self.output_percent[channel] = percent
+                runner = self._runners.get(channel) if self._status is SessionStatus.RUNNING else None
+            if runner is None:
+                return
+            try:
+                await runner.set_output_multiplier(percent)
+            except Exception as failure:
+                async with self._lock:
+                    if self._status is SessionStatus.RUNNING and self._runners.get(channel) is runner:
+                        await self._pause_live_locked("output_multiplier_failed")
+                raise RuntimeError("output multiplier was not confirmed") from failure
 
     async def _dispatch_manual_planned_event(
         self,
@@ -1439,6 +1469,7 @@ class SessionController:
             clock=lambda: self._active_offset_ms() / 1000,
             sleeper=self._sleeper,
             on_cycle=record_cycle,
+            output_percent=self.output_percent[channel] if self._mode == "novel" else DEFAULT_OUTPUT_PERCENT,
         )
         self._runners[channel] = runner
         watcher = asyncio.create_task(

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { videoApi } from '../videoApi';
 import { VideoClockBridge } from '../videoClock';
 import { normalizeVideoState, videoTimecode, type VideoMediaState, type VideoSource } from '../videoTypes';
+import OutputMultiplier from './OutputMultiplier';
 
 const statusText = { idle: '未启动', paused: '已暂停', playing: '播放中', seeking: '定位中', waiting: '等待视频', ended: '已结束', error: '已停止' };
 const message = (error: unknown) => error instanceof Error ? error.message : '视频操作失败';
@@ -241,20 +242,32 @@ export default function VideoPlayer() {
     </div>
     <div className="grid gap-3 sm:grid-cols-2">{(['A', 'B'] as const).map(name => {
       const channel = state.channels[name];
+      const percent = state.output_percent?.[name];
       return <div key={name} className="rounded-xl border border-line bg-ink2 p-3">
         <h3 className="font-semibold">通道 {name}</h3><dl className="mt-2 grid grid-cols-3 gap-2 text-sm">
           <div><dt className="text-muted">CSV 目标</dt><dd>{channel.target}</dd></div>
           <div><dt className="text-muted">限幅目标</dt><dd>{channel.capped_target}</dd></div>
           <div><dt className="text-muted">已确认强度</dt><dd>{channel.strength}</dd></div>
         </dl><p className="mt-2 text-sm">波形：{channel.pattern ?? '停止'}</p>
-        {channel.target > channel.capped_target && <p className="mt-1 text-xs text-warn">目标受当前安全上限约束。</p>}
         {channel.reason && <p className="mt-1 text-xs text-muted">原因：{channel.reason}</p>}
+        {ready && state.session_id && percent !== undefined && !['ended', 'error'].includes(state.status) && <div className="mt-2">
+          <OutputMultiplier key={`${state.session_id}-${name}`} channel={name} percent={percent}
+            apply={async percent => {
+              const current = connection.current;
+              if (!current || current.sessionId !== state.session_id) return;
+              const result = await videoApi.setOutputMultiplier(current.sessionId, name, percent);
+              const confirmed = result.output_percent?.[name];
+              if (connection.current === current && confirmed !== undefined) setState(previous => previous.output_percent ? {
+                ...previous, output_percent: { ...previous.output_percent, [name]: confirmed },
+              } : previous);
+            }} />
+        </div>}
       </div>;
     })}</div>
     <details className="text-sm text-muted"><summary className="cursor-pointer">CSV 格式与播放规则</summary>
       <pre className="mt-2 overflow-x-auto rounded-lg bg-ink2 p-3">{'start_time,end_time,A_target,B_target\n0:10:20,0:11:30,20,15'}</pre>
       <p className="mt-2">时间使用 H:MM:SS 文本格式；未覆盖区间归零。每行独立划分最多 30 秒的随机波形段，定位后保持已选序列。每次选择视频都需重新绑定 CSV，同名文件不会复用旧绑定；准备完成不会自动播放。</p>
-      <p className="mt-2">强度直接到达限幅目标，即 CSV 目标与当前安全上限的较小值；定位后继续播放、暂停后恢复也采用同一规则。实际输出以设备确认为准。</p>
+      <p className="mt-2">CSV 目标乘以输出倍数后，按当前通道安全上限裁剪。强度直接到达限幅目标，实际输出以设备确认为准。</p>
     </details>
   </section>;
 }

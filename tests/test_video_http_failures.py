@@ -66,6 +66,20 @@ class VideoHttpFailureTests(unittest.TestCase):
         self.assertTrue(response.json()['dry_run'])
         self.assertFalse(self.h.relay.sent_frames)
 
+    def test_output_multiplier_route_is_session_scoped_and_preserves_pause(self):
+        started = self.start().json()
+        endpoint = f"/api/video/sessions/{started['session_id']}/output-multiplier"
+        self.assertEqual(started['output_percent'], {'A': 100, 'B': 100})
+        self.assertEqual(self.client.post(endpoint, json={'channel': 'A', 'output_percent': 113}).status_code, 400)
+        self.assertEqual(self.client.post(endpoint, json={'channel': 'C', 'output_percent': 110}).status_code, 400)
+        response = self.client.post(endpoint, json={'channel': 'A', 'output_percent': 110})
+        self.assertEqual(response.status_code, 200, response.text)
+        state = response.json()
+        self.assertEqual((state['status'], state['output_percent']), ('paused', {'A': 110, 'B': 100}))
+        self.assertEqual((state['channels']['A']['capped_target'], state['channels']['A']['strength']), (22, 0))
+        self.assertEqual(self.start().json()['output_percent'], {'A': 100, 'B': 100})
+        self.assertEqual(self.client.post(endpoint, json={'channel': 'A', 'output_percent': 50}).status_code, 404)
+
     def test_failed_start_and_failed_cleanup_remain_retryable_and_block_replacement(self):
         self.h.safety.dry_run = False
         with patch.object(self.h.relay, 'send_frame', AsyncMock(return_value=False)):

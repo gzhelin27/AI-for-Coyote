@@ -1643,6 +1643,14 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             json={"speed": "standard"},
         )
 
+        session_id = self.state.timeline_session.to_state().session_id
+        endpoint = f"/api/story/sessions/{session_id}/output-multiplier"
+        invalid = await self.client.post(endpoint, json={"channel": "A", "output_percent": 113})
+        self.assertEqual(invalid.status_code, 400)
+        scaled = await self.client.post(endpoint, json={"channel": "A", "output_percent": 110})
+        self.assertEqual(scaled.status_code, 200, scaled.text)
+        self.assertEqual(scaled.json()["output_percent"], {"A": 110, "B": 100})
+
         switched = await self.client.post("/api/story/next", json={})
 
         self.assertEqual(played.status_code, 200, played.text)
@@ -1650,6 +1658,10 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(switched.json()["chapter_id"], second_chapter.id)
         self.assertEqual(switched.json()["current_unit_index"], 0)
         self.assertEqual(switched.json()["speed"], "standard")
+        self.assertEqual(switched.json()["output_percent"], {"A": 110, "B": 100})
+        stale = await self.client.post(endpoint, json={"channel": "B", "output_percent": 50})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.state.novel_session.to_state().output_percent, {"A": 110, "B": 100})
         self.assertEqual(self.llm.call_count, 2)
         self.assertEqual(len(self.harness.store.list()), 1)
 

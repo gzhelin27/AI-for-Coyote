@@ -7,11 +7,13 @@ import contextvars
 import hashlib
 import inspect
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
-from .models import CycleGapPolicy, CycleRecord
+from backend.output_multiplier import DEFAULT_OUTPUT_PERCENT, scaled_strength
+
+from .models import CycleGapPolicy, CycleRecord, CycleStrengthChange
 
 
 class RunnerPhase(str, Enum):
@@ -64,7 +66,9 @@ class _CycleAttempt:
     waveform_hash: str
     active_start_offset_ms: int
     raw_duration_ms: int
+    requested_strength: int
     effective_strength: int
+    strength_changes: list[CycleStrengthChange] = field(default_factory=list)
     raw_completed: bool = False
     accepted: bool = False
     gap_tenths: int = 0
@@ -96,6 +100,7 @@ class ChannelCycleRunner:
         clock: Callable[[], float],
         sleeper: Any,
         on_cycle: Callable[[CycleRecord], Any],
+        output_percent: int = DEFAULT_OUTPUT_PERCENT,
     ) -> None:
         if channel not in ("A", "B"):
             raise ValueError("channel must be A or B")
@@ -134,6 +139,10 @@ class ChannelCycleRunner:
         self._on_cycle = on_cycle
 
         self._lock = asyncio.Lock()
+        self._output_lock = asyncio.Lock()
+        self._output_percent = output_percent
+        self._requested_strength: int | None = None
+        self._active_attempt: _CycleAttempt | None = None
         self._delivery_lock = asyncio.Lock()
         self._delivery_owner: asyncio.Task[Any] | None = None
         self._delivery_completion: asyncio.Future[BaseException | None] | None = None
@@ -184,6 +193,32 @@ class ChannelCycleRunner:
     def pending_records(self) -> tuple[CycleRecord, ...]:
         """Return records whose callback delivery has not succeeded."""
         return tuple(self._pending_records.values())
+
+    async def set_output_multiplier(self, percent: int) -> None:
+        async with self._output_lock:
+            self._output_percent = percent
+            attempt = self._active_attempt
+            if self._phase not in (RunnerPhase.CYCLE, RunnerPhase.GAP) or attempt is None:
+                return
+            requested = self._scaled_request(attempt.directive)
+            if requested == self._requested_strength:
+                return
+            generation = self._generation
+            action = {"op": "hold_strength", "channel": self.channel, "value": requested}
+            executed, dropped = await self._executor.execute([action])
+            if not await self._generation_is_current(generation):
+                return
+            if dropped:
+                raise RuntimeError(self._format_rejection(dropped, "strength update was rejected"))
+            effective = self._read_effective_strength(executed, action)
+            self._requested_strength = requested
+            self._effective_strength = effective
+            attempt.strength_changes.append(CycleStrengthChange(
+                max(0, self._now_ms() - attempt.active_start_offset_ms), requested, effective,
+            ))
+
+    def _scaled_request(self, directive: CycleDirective) -> int:
+        return min(200, scaled_strength(directive.requested_strength, self._output_percent))
 
     async def retry_pending_records(self) -> None:
         """Retry durable delivery without changing terminal runner state."""
@@ -362,52 +397,63 @@ class ChannelCycleRunner:
         attempt: _CycleAttempt | None = None
         try:
             while True:
-                directive = await self._prepare_next_directive(generation)
-                if directive is None:
-                    return
-
-                frames = self._frames[directive.pattern]
-                raw_duration_ms = self.policy.cycle_ms(len(frames))
-                self._cycle_index += 1
-                self._phase = RunnerPhase.CYCLE
-                self._next_cycle_start_ms = None
-                attempt = _CycleAttempt(
-                    directive=directive,
-                    cycle_index=self._cycle_index,
-                    waveform_hash=self._waveform_hash(frames),
-                    active_start_offset_ms=self._now_ms(),
-                    raw_duration_ms=raw_duration_ms,
-                    effective_strength=(
-                        directive.requested_strength
-                        if self._needs_activation or self._effective_strength is None
-                        else self._effective_strength
-                    ),
-                )
-
-                activating = self._needs_activation
-                actions: list[dict[str, Any]] = []
-                if activating:
-                    actions.append(
-                        {
-                            "op": "hold_strength",
-                            "channel": self.channel,
-                            "value": directive.requested_strength,
-                        }
-                    )
-                pulse = {
-                    "op": "pulse_cycle",
-                    "channel": self.channel,
-                    "pattern": directive.pattern,
-                }
-                if not activating:
-                    # A continuation reuses the strength confirmed by this
-                    # runner's current owner generation.  Initial activations
-                    # deliberately omit this marker and must carry a hold.
-                    pulse["_strength_prerequisite_confirmed"] = True
-                actions.append(pulse)
-
                 try:
-                    executed, dropped = await self._executor.execute(actions)
+                    async with self._output_lock:
+                        directive = await self._prepare_next_directive(generation)
+                        if directive is None:
+                            return
+
+                        frames = self._frames[directive.pattern]
+                        raw_duration_ms = self.policy.cycle_ms(len(frames))
+                        self._cycle_index += 1
+                        self._phase = RunnerPhase.CYCLE
+                        self._next_cycle_start_ms = None
+                        requested = self._scaled_request(directive)
+                        attempt = _CycleAttempt(
+                            directive=directive,
+                            cycle_index=self._cycle_index,
+                            waveform_hash=self._waveform_hash(frames),
+                            active_start_offset_ms=self._now_ms(),
+                            raw_duration_ms=raw_duration_ms,
+                            requested_strength=requested,
+                            effective_strength=(
+                                requested
+                                if self._needs_activation or self._effective_strength is None
+                                else self._effective_strength
+                            ),
+                        )
+
+                        activating = self._needs_activation or requested != self._requested_strength
+                        actions: list[dict[str, Any]] = []
+                        if activating:
+                            actions.append(
+                                {
+                                    "op": "hold_strength",
+                                    "channel": self.channel,
+                                    "value": requested,
+                                }
+                            )
+                        pulse = {
+                            "op": "pulse_cycle",
+                            "channel": self.channel,
+                            "pattern": directive.pattern,
+                        }
+                        if not activating:
+                            # A continuation reuses the strength confirmed by this
+                            # runner's current owner generation.  Initial activations
+                            # deliberately omit this marker and must carry a hold.
+                            pulse["_strength_prerequisite_confirmed"] = True
+                        actions.append(pulse)
+
+                        executed, dropped = await self._executor.execute(actions)
+                        if not await self._generation_is_current(generation):
+                            return
+                        if activating:
+                            self._effective_strength = self._read_effective_strength(
+                                executed, actions[0]
+                            )
+                            self._requested_strength = requested
+                            attempt.effective_strength = self._effective_strength
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -418,17 +464,6 @@ class ChannelCycleRunner:
 
                 if not await self._generation_is_current(generation):
                     return
-                if self._needs_activation:
-                    try:
-                        self._effective_strength = self._read_effective_strength(
-                            executed, actions[0]
-                        )
-                    except ValueError as exc:
-                        self._resolve_startup(startup)
-                        attempt = None
-                        await self._stop_for_failure(exc)
-                        return
-                    attempt.effective_strength = self._effective_strength
                 if dropped or not all(
                     self._action_was_executed(executed, action) for action in actions
                 ) or not self._action_was_executed(executed, pulse):
@@ -442,6 +477,7 @@ class ChannelCycleRunner:
 
                 attempt.accepted = True
                 attempt.active_start_offset_ms = self._now_ms()
+                self._active_attempt = attempt
                 self._needs_activation = False
                 self._resolve_startup(startup)
 
@@ -452,9 +488,7 @@ class ChannelCycleRunner:
 
                 pending = await self._take_pending(generation)
                 if pending is not None:
-                    record = self._record_from_attempt(
-                        attempt, completed=True, interruption_reason=None
-                    )
+                    record = await self._complete_attempt(attempt)
                     attempt = None
                     await self._deliver_record(record)
                     self._directive = pending
@@ -466,9 +500,7 @@ class ChannelCycleRunner:
                     len(frames), attempt.gap_tenths
                 )
                 if attempt.planned_gap_ms == 0:
-                    record = self._record_from_attempt(
-                        attempt, completed=True, interruption_reason=None
-                    )
+                    record = await self._complete_attempt(attempt)
                     attempt = None
                     await self._deliver_record(record)
                     await asyncio.sleep(0)
@@ -498,10 +530,8 @@ class ChannelCycleRunner:
                 if not await self._generation_is_current(generation):
                     return
                 pending = await self._take_pending(generation)
-                record = self._record_from_attempt(
-                    attempt,
-                    completed=True,
-                    interruption_reason="event_change" if gap_interrupted else None,
+                record = await self._complete_attempt(
+                    attempt, reason="event_change" if gap_interrupted else None
                 )
                 attempt = None
                 await self._deliver_record(record)
@@ -528,6 +558,7 @@ class ChannelCycleRunner:
                         completed=attempt.raw_completed,
                         interruption_reason=reason,
                     )
+                    self._active_attempt = None
                     attempt = None
                     await self._deliver_record(record)
             except _CycleCallbackError as exc:
@@ -535,6 +566,8 @@ class ChannelCycleRunner:
                     exc,
                 )
         finally:
+            if self._active_attempt is attempt:
+                self._active_attempt = None
             self._resolve_startup(startup)
 
     async def _generation_is_current(self, generation: int) -> bool:
@@ -562,7 +595,7 @@ class ChannelCycleRunner:
             return self._directive
 
     async def _take_pending(self, generation: int) -> CycleDirective | None:
-        async with self._lock:
+        async with self._output_lock, self._lock:
             if generation != self._generation:
                 return None
             pending = self._pending
@@ -602,6 +635,15 @@ class ChannelCycleRunner:
             await self._wait_worker(other_worker)
             self._stopped.set()
 
+    async def _complete_attempt(
+        self, attempt: _CycleAttempt, *, reason: str | None = None
+    ) -> CycleRecord:
+        # A strength ACK started in this cycle can arrive after its timer.
+        # Settle it before making the completed record immutable.
+        async with self._output_lock:
+            self._active_attempt = None
+            return self._record_from_attempt(attempt, completed=True, interruption_reason=reason)
+
     def _record_from_attempt(
         self,
         attempt: _CycleAttempt,
@@ -619,7 +661,7 @@ class ChannelCycleRunner:
             plot_event_id=attempt.directive.plot_event_id,
             pattern=attempt.directive.pattern,
             waveform_hash=attempt.waveform_hash,
-            requested_strength=attempt.directive.requested_strength,
+            requested_strength=attempt.requested_strength,
             effective_strength=attempt.effective_strength,
             active_start_offset_ms=attempt.active_start_offset_ms,
             raw_duration_ms=attempt.raw_duration_ms,
@@ -632,6 +674,7 @@ class ChannelCycleRunner:
                 min(attempt.raw_duration_ms, max(0, self._now_ms() - attempt.active_start_offset_ms))
                 if attempt.accepted and not completed else None
             ),
+            strength_changes=tuple(attempt.strength_changes),
         )
 
     async def _deliver_record(self, record: CycleRecord) -> None:

@@ -159,6 +159,7 @@ export interface StoryChapterSummary {
 }
 
 export type NovelSessionStatus = "idle" | "planning" | "validated" | "running" | "paused" | "finishing";
+export type OutputChannel = "A" | "B";
 
 export interface NovelSessionState {
   status: NovelSessionStatus;
@@ -175,6 +176,7 @@ export interface NovelSessionState {
   displayed_unit_count: number;
   total_unit_count: number;
   has_next: boolean;
+  output_percent?: Record<OutputChannel, number>;
 }
 
 export interface StoryPreparationState {
