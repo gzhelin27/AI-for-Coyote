@@ -746,6 +746,7 @@ class AppState:
             reconnect_delay_s=float(cfg["relay"]["reconnect_delay_s"]),
             on_event=self.on_relay_event,
             on_action=self.on_relay_action,
+            on_output_target_lost=self._block_disconnected_output,
         )
         self.llm = LLM(cfg)
         self.camera = Camera(cfg)
@@ -1990,7 +1991,9 @@ class AppState:
             # amplitude into a new strength report once that waveform ends.
             # Only this event's delta for the selected device is authoritative.
             client_id = self.relay.first_client_id()
-            if client_id is not None and payload.get("client_id") == client_id:
+            generation = getattr(self.relay, "output_target_generation", None)
+            if (client_id is not None and payload.get("client_id") == client_id
+                    and payload.get("target_generation", generation) == generation):
                 slot_id = self.relay.get_slot_id(client_id)
                 for slot in payload.get("slots") or []:
                     if (isinstance(slot, dict) and slot_id is not None
@@ -2022,9 +2025,12 @@ class AppState:
         await self.broadcast()
 
     async def _auto_open_and_broadcast(self) -> None:
+        generation = self.relay.output_target_generation
         try:
             # 配对成功后缓 3 秒再开场，给玩家反应时间
             await asyncio.sleep(3)
+            if generation != self.relay.output_target_generation:
+                return
             result = await self.loop.auto_open()
             await self.broadcast_chat(result)
             self.logger.info("AI 主动开场完成")

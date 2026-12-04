@@ -41,11 +41,16 @@ class RelayClient:
         on_event=None,   # async fn(event: str, payload: dict)
         on_action=None,  # async fn(action: int, client_id: str)
         rpc_timeout_s: float = 5.0,
+        on_output_target_lost=None,
     ) -> None:
         self.url = url
         self.reconnect_delay_s = reconnect_delay_s
         self.on_event = on_event
         self.on_action = on_action
+        self.on_output_target_lost = on_output_target_lost
+        self._selected_target: tuple[str, str] | None = None
+        self.output_target_generation = 0
+        self._target_transition = False
 
         self.ws = None
         self.status = "disconnected"      # disconnected/connecting/waiting/paired
@@ -67,14 +72,43 @@ class RelayClient:
         if not client:
             return None
         devices = client.get("devices") or []
-        return devices[0]["slotId"] if devices else None
+        if self._selected_target and self._selected_target[0] == cid:
+            selected = self._selected_target[1]
+            if any(device.get("slotId") == selected for device in devices):
+                return selected
+        return next((device["slotId"] for device in devices if device.get("slotId")), None)
 
     def first_client_id(self) -> str | None:
         """取第一个被控方 ID；优先选择暴露了设备（有 slotId）的。"""
-        for cid, client in self.clients.items():
-            if client.get("devices"):
+        if self._selected_target:
+            cid, slot = self._selected_target
+            if self.get_slot_id(cid) == slot:
+                return cid
+        for cid in self.clients:
+            if self.get_slot_id(cid):
                 return cid
         return next(iter(self.clients), None)
+
+    def _refresh_output_target(self) -> bool:
+        previous = self._selected_target
+        client = self.first_client_id()
+        slot = self.get_slot_id(client)
+        self._selected_target = (client, slot) if client and slot else None
+        if previous is None or previous == self._selected_target:
+            return False
+        self.output_target_generation += 1
+        self._target_transition = True
+        self._fail_pending_requests(previous[0])
+        if self.on_output_target_lost:
+            self.on_output_target_lost()
+        return True
+
+    async def _emit_target_loss(self, event: str, payload: dict, generation: int) -> None:
+        try:
+            await self._emit(event, payload)
+        finally:
+            if self.output_target_generation == generation:
+                self._target_transition = False
 
     def to_state(self) -> dict:
         paired = []
@@ -122,7 +156,11 @@ class RelayClient:
                 self._fail_pending_requests()
                 self.status = "disconnected"
                 self.clients.clear()
-                await self._emit("disconnected", {"error": self.last_error})
+                self.controller_id = None
+                self._refresh_output_target()
+                await self._emit_target_loss(
+                    "disconnected", {"error": self.last_error}, self.output_target_generation
+                )
             await asyncio.sleep(self.reconnect_delay_s)
 
     async def _recv_loop(self, ws) -> None:
@@ -153,7 +191,12 @@ class RelayClient:
             if not self.clients:
                 self.status = "waiting"
             logger.info("APP 被控方断开: %s", cid)
-            asyncio.create_task(self._emit("client_disconnected", frame))
+            if self._refresh_output_target():
+                asyncio.create_task(self._emit_target_loss(
+                    "client_disconnected", frame, self.output_target_generation
+                ))
+            else:
+                asyncio.create_task(self._emit("unselected_client_disconnected", frame))
         elif ftype == "error":
             self.last_error = frame.get("code", "") + " " + str(frame.get("message", ""))
             logger.warning("服务器错误帧: %s", self.last_error)
@@ -177,20 +220,27 @@ class RelayClient:
             if ev == "devices.snapshot":
                 client["devices"] = list(data.get("devices") or [])
                 logger.info("设备快照: %s", [d.get("name") for d in client["devices"]])
-                asyncio.create_task(self._emit("devices_snapshot", data))
+                if self._refresh_output_target():
+                    asyncio.create_task(self._emit_target_loss("output_target_lost", data, self.output_target_generation))
+                else:
+                    asyncio.create_task(self._emit("devices_snapshot", data))
             elif ev == "devices.patch":
                 added = data.get("added") or []
                 removed = set(data.get("removed") or [])
                 client["devices"] = [
                     d for d in client["devices"] if d.get("slotId") not in removed
                 ] + list(added)
-                asyncio.create_task(self._emit("devices_patch", data))
+                if self._refresh_output_target():
+                    asyncio.create_task(self._emit_target_loss("output_target_lost", data, self.output_target_generation))
+                else:
+                    asyncio.create_task(self._emit("devices_patch", data))
             elif ev == "slots.patch":
                 # The display cache is cumulative and its nested dictionaries
                 # can be mutated by later patches before an async callback runs.
                 # Safety consumers need the exact delta from this sender.
                 report = deepcopy(data)
                 report["client_id"] = cid
+                report["target_generation"] = self.output_target_generation
                 for slot in data.get("slots") or []:
                     sid = slot.get("slotId")
                     if not sid:
@@ -232,6 +282,17 @@ class RelayClient:
         encoded = json.dumps(frame, ensure_ascii=False)
         data = frame.get("data") or {}
         operation = data.get("data") or {}
+        if data.get("m") in ("device.op", "device.op.clear"):
+            cid = frame.get("clientId")
+            target = (self.first_client_id(), self.get_slot_id())
+            if cid != target[0] or (operation.get("s") is not None and operation["s"] != target[1]):
+                return FrameDelivery.NOT_SENT
+            safety_command = data.get("m") == "device.op.clear" or (
+                operation.get("t") == 7 and operation.get("v") == 0
+            ) or (operation.get("t") == 3 and isinstance(operation.get("v"), (int, float))
+                  and operation["v"] <= 0)
+            if self._target_transition and not safety_command:
+                return FrameDelivery.NOT_SENT
         wait_for_completion = data.get("t") == "req" and (
             data.get("m") == "device.op.clear"
             or (data.get("m") == "device.op" and operation.get("t") in (3, 7))

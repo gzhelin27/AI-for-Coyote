@@ -138,6 +138,31 @@ class RelayAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
         self.relay._handle_frame({'type': 'client_disconnected', 'clientId': 'phone'})
         self.assertFalse(await asyncio.wait_for(task, 0.1))
 
+    async def test_replacement_target_blocks_old_owner_and_ordinary_frames(self):
+        def snapshot(*slots):
+            self.relay._handle_frame({'type': 'message', 'clientId': 'phone', 'data': {
+                't': 'ev', 'ev': 'devices.snapshot',
+                'devices': [{'slotId': slot} for slot in slots],
+            }})
+
+        harness = make_game_loop_for_test(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        harness.loop.relay = self.relay
+        harness.safety.dry_run = False
+        self.relay.on_output_target_lost = harness.loop.require_output_clear
+        snapshot('slot', 'replacement')
+        owner = harness.loop.begin_timeline_output(('A',))
+        snapshot('replacement', 'slot')
+        self.assertEqual(self.relay.get_slot_id(), 'slot')
+        snapshot('replacement')
+        self.assertTrue(harness.loop.output_coordinator.pending('A').clear_required)
+        self.assertFalse(await self.relay.send_frame(
+            self.ops.pulse('phone', 'replacement', 0, ['00'], 100)))
+        executed, dropped = await harness.loop.execute_timeline_actions(
+            [{'op': 'hold_strength', 'channel': 'A', 'value': 8}], owner)
+        self.assertFalse(executed)
+        self.assertTrue(dropped)
+        self.assertEqual(self.phone.sent, [])
+
     async def test_clear_must_be_acknowledged_before_returning_success(self):
         self.phone.auto_clear_ack = False
         frame = self.ops.clear('phone', 'slot', 0)
