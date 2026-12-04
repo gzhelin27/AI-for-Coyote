@@ -74,14 +74,15 @@ class VideoSession:
             snap = self.output.snapshot(c)
             target = getattr(row, f'{c.lower()}_target') if row else 0
             pattern = getattr(block, f'{c.lower()}_pattern') if block else None
-            capped = min(target, snap.cap)
+            capped = min(target, snap.cap) if snap.enabled else 0
             reason = (self.error or ('清零待确认' if self._clear_required else
+                      '通道已关闭' if not snap.enabled else
                       '未覆盖区间' if row is None else
                       '已停止' if self.status != 'playing' else
                       '安全上限' if target > snap.cap else
                       '等待输出确认' if snap.strength != capped else None))
             channels[c] = {'target': target, 'capped_target': capped, 'strength': snap.strength,
-                           'pattern': pattern if self.status == 'playing' and target else None,
+                           'pattern': pattern if self.status == 'playing' and capped else None,
                            'reason': reason}
         return {'session_id': self.session_id, 'source_id': self.source_id,
                 'status': self.status, 'epoch': self.epoch, 'sequence': self.sequence,
@@ -275,7 +276,11 @@ class VideoSession:
                         break
                     snap = self.output.snapshot(channel)
                     requested = getattr(block, f'{channel.lower()}_target') if block else 0
-                    if not requested:
+                    if snap.blocked:
+                        self._invalidate('paused', f'{channel} 通道安全状态阻止播放', bump_epoch=True)
+                        break
+                    target = min(requested, snap.cap) if snap.enabled else 0
+                    if not target:
                         if snap.strength or self._wave_keys[channel] is not None:
                             await self.output.clear((channel,))
                             owned = self.output.claim()
@@ -286,9 +291,6 @@ class VideoSession:
                                 self._invalidate('paused', '输出控制权已改变', bump_epoch=True)
                                 break
                         continue
-                    if snap.blocked or not snap.enabled:
-                        self._invalidate('paused', '通道安全状态阻止播放', bump_epoch=True)
-                        break
                     # Never increase beyond an observed block's safe end.
                     remaining = self._remaining(block, channel, append=False)
                     if remaining <= 0:
@@ -298,7 +300,6 @@ class VideoSession:
                             self.output.preempt()
                             self._schedule()
                         continue
-                    target = min(requested, snap.cap)
                     if target != snap.strength:
                         submitted_at = self.clock()
                         observed_at, observed_position = self._observed_at, self.position_ms

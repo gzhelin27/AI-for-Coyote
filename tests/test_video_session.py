@@ -55,6 +55,19 @@ class VideoSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.output.snapshot('B').strength, 15)
         self.assertFalse(self.h.relay.sent_frames)  # Entire run is simulated.
 
+    async def test_closed_channel_stays_silent_while_other_channel_plays(self):
+        await self.h.loop.set_channel_enabled("A", False)
+        self.assertTrue(self.output.claim())
+        await self.observe(30000)
+        state = self.session.state()
+        self.assertEqual(state["status"], "playing")
+        self.assertEqual(state["channels"]["A"]["target"], 30)
+        self.assertEqual(state["channels"]["A"]["capped_target"], 0)
+        self.assertEqual(state["channels"]["A"]["strength"], 0)
+        self.assertIsNone(state["channels"]["A"]["pattern"])
+        self.assertEqual(state["channels"]["B"]["strength"], 15)
+        self.assertEqual([item["channel"] for item in self.session.audit], ["B"])
+
     async def test_seek_selects_current_block_and_paused_seek_stays_zero(self):
         await self.observe(0)
         await self.observe(65000, 'seeking', epoch=2)
