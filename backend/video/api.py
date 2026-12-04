@@ -307,44 +307,48 @@ def install_video_routes(app, state, root: Path, *, session_factory=None):
             await socket.close(code=1008)
             return
         socket_owner = socket
-        await socket.accept()
-        errors = asyncio.Queue(maxsize=1)
-        changed = asyncio.Event()
-
-        async def publish():
-            while not session.closed and state.video_session is session:
-                payload = errors.get_nowait() if not errors.empty() else session.state()
-                await socket.send_json(payload)
-                changed.clear()
-                with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(changed.wait(), timeout=0.1)
-            await socket.close(code=1000)
-
-        publisher = asyncio.create_task(publish(), name='video-clock-state')
         try:
-            while not session.closed and state.video_session is session:
-                try:
-                    observation = await socket.receive_json()
-                    if not isinstance(observation, dict):
-                        raise ValueError('observation must be an object')
-                    await session.observe(observation)
-                    changed.set()
-                except (ValueError, TypeError) as exc:
-                    if not errors.empty():
-                        errors.get_nowait()
-                    errors.put_nowait({'error': str(exc)})
-                    changed.set()
-        except (WebSocketDisconnect, RuntimeError):
-            pass
+            await socket.accept()
+            errors = asyncio.Queue(maxsize=1)
+            changed = asyncio.Event()
+
+            async def publish():
+                while not session.closed and state.video_session is session:
+                    payload = errors.get_nowait() if not errors.empty() else session.state()
+                    await socket.send_json(payload)
+                    changed.clear()
+                    with suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(changed.wait(), timeout=0.1)
+                await socket.close(code=1000)
+
+            publisher = asyncio.create_task(publish(), name='video-clock-state')
+            try:
+                while not session.closed and state.video_session is session:
+                    try:
+                        observation = await socket.receive_json()
+                        if not isinstance(observation, dict):
+                            raise ValueError('observation must be an object')
+                        await session.observe(observation)
+                        changed.set()
+                    except (ValueError, TypeError) as exc:
+                        if not errors.empty():
+                            errors.get_nowait()
+                        errors.put_nowait({'error': str(exc)})
+                        changed.set()
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            finally:
+                publisher.cancel()
+                with suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+                    await publisher
+                if state.video_session is session and not session.closed:
+                    session.interrupt('socket_disconnected')
+                async with mode_lock:
+                    if state.video_session is session:
+                        # A failed clear stays pending on the session for HTTP retry.
+                        with suppress(RuntimeError, OSError):
+                            remember(await session.close('socket_disconnected'))
         finally:
-            publisher.cancel()
-            with suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
-                await publisher
-            if state.video_session is session and not session.closed:
-                session.interrupt('socket_disconnected')
-            async with mode_lock:
-                if state.video_session is session:
-                    remember(await session.close('socket_disconnected'))
             if socket_owner is socket:
                 socket_owner = None
 

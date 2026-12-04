@@ -81,6 +81,23 @@ class VideoHttpFailureTests(unittest.TestCase):
         self.assertIsNot(self.state.video_session, prior)
         self.assertFalse(response.json()['clear_pending'])
 
+    def test_clock_owner_is_released_even_when_disconnect_clear_fails(self):
+        started = self.start().json()
+        prior = self.state.video_session
+        endpoint = f"/api/video/sessions/{started['session_id']}"
+        self.h.safety.dry_run = False
+        with patch.object(self.h.relay, 'send_frame', AsyncMock(return_value=False)):
+            with self.client.websocket_connect(endpoint + '/clock') as socket:
+                self.assertEqual(socket.receive_json()['status'], 'paused')
+            self.assert_retryable(self.client.post(endpoint + '/stop'))
+            self.assertTrue(prior.state()['clear_pending'])
+        self.assertEqual(self.client.post(endpoint + '/stop').status_code, 200)
+        replacement = self.start()
+        self.assertEqual(replacement.status_code, 200, replacement.text)
+        path = f"/api/video/sessions/{replacement.json()['session_id']}/clock"
+        with self.client.websocket_connect(path) as socket:
+            self.assertEqual(socket.receive_json()['status'], 'paused')
+
     def test_source_csv_and_stop_report_failed_clear_without_losing_pending_session(self):
         self.assertEqual(self.start().status_code, 200)
         prior = self.state.video_session
