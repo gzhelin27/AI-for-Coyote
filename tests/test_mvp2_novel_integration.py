@@ -288,7 +288,7 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(third["patterns"]["B"])
         self.assertEqual(public_state_calls, 3)
 
-    async def test_clean_docx_manual_units_run_offline_to_exact_replay(self):
+    async def test_clean_docx_manual_units_archive_and_replay_without_model(self):
         """Manual reader progression must be one-call, click-driven, and replayable."""
         source_bytes = self._two_chapter_docx()
         source_path = self.root / "fixture-clean.docx"
@@ -473,7 +473,10 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(finished.json()["replay"]["status"], "completed")
         replay_id = finished.json()["replay"]["replay_id"]
         archive = self.harness.store.load(replay_id)
-        self.assertEqual(archive.timeline.cycles, completed_cycles)
+        self.assertEqual(tuple(cycle for cycle in archive.timeline.cycles if cycle.completed),
+                         completed_cycles)
+        self.assertTrue(archive.timeline.records_interruptions)
+        self.assertTrue(any(not cycle.completed for cycle in archive.timeline.cycles))
         expected_scenes = self._expected_scenes(story)
         self.assertEqual(archive.source, source_bytes)
         self.assertEqual(archive.manifest.source_hash, hashlib.sha256(source_bytes).hexdigest())
@@ -505,12 +508,14 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.harness.relay.sent_frames, [])
         self.assertEqual([call["schema_name"] for call in self.llm.calls], ["chapter_plan", "chapter_plan"])
         forbidden.assert_not_awaited()
+        self.assertTrue(self.harness.controller.to_state().last_replay.adjusted)
         replay_actions = logical_actions[replay_action_start:]
         self.assertEqual(
             [self._cycle_action_identity(actions) for actions in replay_actions],
             [
-                (cycle.channel, cycle.pattern, cycle.requested_strength)
-                for cycle in completed_cycles
+                (cycle.channel, cycle.pattern, cycle.effective_strength)
+                for cycle in archive.timeline.cycles
+                if cycle.completed or (cycle.interrupted_after_ms or 0) >= 100
             ],
         )
 
