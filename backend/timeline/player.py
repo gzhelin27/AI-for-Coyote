@@ -228,6 +228,7 @@ class RecordedCyclePlayer:
                 self._capture_active_elapsed()
                 self._rewind_interrupted_cycles()
                 self._running = False
+                self._preempt_output()
                 if task is not None and not task.done():
                     task.cancel()
             await self._await_terminal(task)
@@ -272,6 +273,8 @@ class RecordedCyclePlayer:
             task = self._task
             if not self._stopped:
                 self._capture_active_elapsed()
+                if self._running:
+                    self._preempt_output()
                 self._running = False
                 self._paused = False
                 self._stopped = True
@@ -454,7 +457,12 @@ class RecordedCyclePlayer:
         effective = result.get("effective_strength")
         if type(effective) is not int:
             raise ReplayPlaybackError("recorded strength change has no effective value")
-        if dropped or effective != change.effective_strength:
+        confirmed_at = self._active_now_ms()
+        confirmed_offset = confirmed_at - record.active_start_offset_ms
+        clear_at = self._clear_offset(record)
+        if (dropped or effective != change.effective_strength
+                or confirmed_offset // 100 > change.offset_ms // 100
+                or (clear_at is not None and confirmed_at >= clear_at)):
             self._adjusted = True
         self._started_cycles[record.channel] = (cycle_index, record, effective)
 
@@ -467,17 +475,18 @@ class RecordedCyclePlayer:
         except Exception as exc:
             raise ReplayPlaybackError(f"executor failure: {exc}") from exc
 
+    def _preempt_output(self) -> None:
+        self._clear_pending = True
+        require_clear = getattr(self._executor, "require_output_clear", None)
+        if callable(require_clear):
+            require_clear(("A", "B"))
+
     async def _clear_once(self) -> None:
         async with self._clear_lock:
             if self._clear_cache_is_current():
                 return
             self._cleared = False
-            self._clear_pending = True
-            require_clear = getattr(
-                self._executor, "require_output_clear", None
-            )
-            if callable(require_clear):
-                require_clear(("A", "B"))
+            self._preempt_output()
             result = await self._executor.clear_output()
             if not self._clear_was_executed(result):
                 raise ReplayPlaybackError("recorded playback clear was not confirmed")

@@ -59,6 +59,62 @@ class RecordedCyclePlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(harness.sleeper.sleep_calls, [250])
         self.assertFalse(harness.player.adjusted)
 
+    async def test_strength_change_confirmed_in_a_later_frame_marks_replay_adjusted(self):
+        cycle = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=0)
+        cycle = replace(cycle, strength_changes=(CycleStrengthChange(150, 30, 22),))
+        harness = ReplayHarness([cycle])
+        self.addAsyncCleanup(harness.close)
+        execute = harness.executor.execute_actions
+
+        async def execute_with_ack_delay(actions):
+            if len(actions) == 1 and actions[0].get("value") == 22:
+                harness.sleeper.now_ms += 100
+            return await execute(actions)
+
+        harness.executor.execute_actions = execute_with_ack_delay
+        await harness.player.start()
+        await harness.player.wait()
+        self.assertEqual(harness.executor.execute_calls[1][0]["value"], 22)
+        self.assertTrue(harness.player.adjusted)
+
+    async def test_pause_and_stop_preempt_an_outstanding_multiplier_ack(self):
+        cycle = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=0)
+        cycle = replace(cycle, strength_changes=(CycleStrengthChange(50, 30, 22),))
+
+        for operation in ("pause", "stop"):
+            with self.subTest(operation=operation):
+                harness = ReplayHarness([cycle])
+                self.addAsyncCleanup(harness.close)
+                entered, released = asyncio.Event(), asyncio.Event()
+                execute = harness.executor.execute_actions
+
+                async def blocked_execute(actions):
+                    if len(actions) == 1 and actions[0].get("value") == 22:
+                        entered.set()
+                        try:
+                            await asyncio.Future()
+                        finally:
+                            # The device coordinator settles a sent command
+                            # after cancellation until its ACK is interrupted.
+                            await released.wait()
+                    return await execute(actions)
+
+                harness.executor.execute_actions = blocked_execute
+                harness.executor.require_output_clear = lambda channels: released.set()
+                await harness.player.start()
+                await asyncio.wait_for(entered.wait(), 1)
+                cleanup = asyncio.create_task(getattr(harness.player, operation)())
+                try:
+                    for _ in range(20):
+                        if cleanup.done():
+                            break
+                        await asyncio.sleep(0)
+                    self.assertTrue(cleanup.done(), "clear waited for the old strength acknowledgement")
+                finally:
+                    released.set()
+                    await asyncio.wait_for(cleanup, 1)
+                self.assertEqual(harness.executor.clear_calls, [None])
+
     async def test_same_name_and_frame_count_with_changed_frames_marks_adjusted(self):
         cycle = ReplayHarness._cycle(
             channel="A", cycle_index=1, offset_ms=0, gap_tenths=0
