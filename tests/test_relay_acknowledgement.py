@@ -201,6 +201,27 @@ class RelayAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.phone.strength, 8)
         self.assertEqual(self.phone.waveform_strengths, [8])
 
+    async def test_lost_strength_ack_blocks_another_relative_command(self):
+        harness = make_game_loop_for_test(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        harness.loop.relay = self.relay
+        harness.safety.dry_run = False
+        self.relay.rpc_timeout_s = 0.01
+        actions = [
+            {'op': 'hold_strength', 'channel': 'A', 'value': 8},
+            {'op': 'pulse_cycle', 'channel': 'A', 'pattern': '呼吸'},
+        ]
+
+        _, dropped = await harness.loop.execute_actions(actions)
+        self.assertTrue(dropped)
+        sent = self.phone.sent[0]
+        self.phone.strength += sent['data']['data']['v']
+        self.phone.respond(sent, {'type': 3, 'reason': 'completed'})
+        self.assertTrue(harness.loop.output_coordinator.pending('A').clear_required)
+        before = len(self.phone.sent)
+        _, dropped = await harness.loop.execute_actions(actions)
+        self.assertTrue(dropped)
+        self.assertEqual(len(self.phone.sent), before)
+
     async def test_malformed_response_id_does_not_disconnect_or_confirm(self):
         frame = self.ops.add_strength('phone', 'slot', 0, 10)
         task = await self.pending_send(frame)

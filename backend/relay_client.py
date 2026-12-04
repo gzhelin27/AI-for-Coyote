@@ -9,6 +9,7 @@
 """
 import asyncio
 from copy import deepcopy
+from enum import Enum, auto
 import json
 import logging
 
@@ -24,6 +25,12 @@ def _deep_merge(base: dict, patch: dict) -> dict:
         else:
             base[key] = value
     return base
+
+
+class FrameDelivery(Enum):
+    NOT_SENT = auto()
+    CONFIRMED = auto()
+    UNCONFIRMED = auto()
 
 
 class RelayClient:
@@ -215,10 +222,14 @@ class RelayClient:
                 logger.debug("RPC %s 完成: %s", data.get("reqId"), result)
 
     async def send_frame(self, frame: dict) -> bool:
-        """Confirm clear/strength RPC completion; waveform playback stays async."""
+        return await self.send_frame_delivery(frame) is FrameDelivery.CONFIRMED
+
+    async def send_frame_delivery(self, frame: dict) -> FrameDelivery:
+        """Distinguish a local rejection from an unconfirmed socket attempt."""
         ws = self.ws
         if ws is None:
-            return False
+            return FrameDelivery.NOT_SENT
+        encoded = json.dumps(frame, ensure_ascii=False)
         data = frame.get("data") or {}
         operation = data.get("data") or {}
         wait_for_completion = data.get("t") == "req" and (
@@ -229,22 +240,22 @@ class RelayClient:
         key = (frame.get("clientId"), data.get("reqId"))
         if wait_for_completion:
             if not all(isinstance(value, str) and value for value in key):
-                return False
+                return FrameDelivery.NOT_SENT
             if key in self._pending_requests:
-                return False
+                return FrameDelivery.NOT_SENT
             pending = asyncio.get_running_loop().create_future()
             # Register before send: a fast APP can respond while send is yielding.
             self._pending_requests[key] = pending
             self._pending_channels[key] = operation.get("c")
         try:
-            await ws.send(json.dumps(frame, ensure_ascii=False))
+            await ws.send(encoded)
             if pending is not None:
                 response = await asyncio.wait_for(pending, self.rpc_timeout_s)
                 result = response.get("result")
                 if response.get("error") or not isinstance(result, dict):
-                    return False
+                    return FrameDelivery.UNCONFIRMED
                 if data["m"] == "device.op.clear":
-                    return result == {}
+                    return FrameDelivery.CONFIRMED if result == {} else FrameDelivery.UNCONFIRMED
                 # V4 task completion, not socket delivery, orders different
                 # operation-type queues (notably reset t=7 then add t=3).
                 completed = (
@@ -255,14 +266,14 @@ class RelayClient:
                 )
                 if not completed:
                     logger.warning("RPC %s 未确认执行完成: %s", key[1], result)
-                return completed
-            return True
+                return FrameDelivery.CONFIRMED if completed else FrameDelivery.UNCONFIRMED
+            return FrameDelivery.CONFIRMED
         except asyncio.TimeoutError:
             logger.warning("RPC %s 等待 APP 执行确认超时", key[1])
-            return False
+            return FrameDelivery.UNCONFIRMED
         except Exception as exc:  # noqa: BLE001
             logger.warning("发送失败: %s", exc)
-            return False
+            return FrameDelivery.UNCONFIRMED
         finally:
             if pending is not None:
                 if self._pending_requests.get(key) is pending:

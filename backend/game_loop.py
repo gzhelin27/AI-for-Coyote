@@ -21,6 +21,7 @@ from .output_coordinator import (
     OutputIntentKind,
     TransportOutcome,
 )
+from .relay_client import FrameDelivery
 from .safety import DeviceOutputError, SafetyManager
 
 logger = logging.getLogger("ai-for-coyote.game")
@@ -2241,9 +2242,19 @@ class GameLoop:
                 simulated = True
             else:
                 try:
-                    primary_sent, primary_error = await self._send_frames_complete(
-                        frames
-                    )
+                    delivery = getattr(self.relay, "send_frame_delivery", None)
+                    if callable(delivery) and cmd["kind"] in ("hold", "add", "temp"):
+                        # These commands consist of one relative strength RPC.
+                        status = await delivery(frames[0])
+                        primary_sent = status is FrameDelivery.CONFIRMED
+                        primary_error = None
+                        if status is FrameDelivery.UNCONFIRMED:
+                            state["strength_unconfirmed"] = True
+                            primary_error = "强度执行未确认"
+                    else:
+                        primary_sent, primary_error = await self._send_frames_complete(
+                            frames
+                        )
                 except asyncio.CancelledError:
                     state["cancelled"] = True
                     state["error"] = "设备发送被取消"
@@ -2263,6 +2274,9 @@ class GameLoop:
                     return await self._rollback_helper_transport(
                         channel, confirmed, helper_cmd, state
                     )
+                if state.get("strength_unconfirmed"):
+                    coordinator.require_clear(channel)
+                    self._cancel_loops(channel, reset_pulse=False)
                 return TransportOutcome(sent=False, error=state["error"])
 
             if cmd["kind"] in ("pulse", "pulse_cycle"):
