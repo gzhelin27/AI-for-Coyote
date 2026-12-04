@@ -1,5 +1,3 @@
-import type { OutputChannel } from './types';
-
 export type VideoMediaState = 'playing' | 'paused' | 'seeking' | 'waiting' | 'ended' | 'error';
 export interface VideoChannel {
   target: number; capped_target: number; strength: number;
@@ -8,7 +6,6 @@ export interface VideoChannel {
 export interface VideoState {
   session_id: string | null; source_id: string | null;
   status: 'idle' | VideoMediaState; epoch: number; position_ms: number;
-  output_percent: Record<OutputChannel, number> | null;
   row: { start_ms: number; end_ms: number } | null;
   block: { start_ms: number; end_ms: number; index: number } | null;
   channels: { A: VideoChannel; B: VideoChannel }; error: string | null; dry_run: boolean;
@@ -34,7 +31,6 @@ function interval(value: unknown): { start_ms: number; end_ms: number } | null {
 }
 export function normalizeVideoState(value: unknown): VideoState {
   const data = record(value), channels = record(data.channels);
-  const percent = record(data.output_percent);
   const statuses = ['idle', 'playing', 'paused', 'seeking', 'waiting', 'ended', 'error'];
   const valid = statuses.includes(String(data.status));
   const activeValid = data.status !== 'playing' || (typeof data.session_id === 'string' && integer(data.epoch) > 0 &&
@@ -46,7 +42,6 @@ export function normalizeVideoState(value: unknown): VideoState {
   const block = interval(data.block);
   return { session_id: nullableText(data.session_id), source_id: nullableText(data.source_id), status,
     epoch: Math.max(1, integer(data.epoch, 1)), position_ms: integer(data.position_ms), row: interval(data.row),
-    output_percent: typeof data.output_percent === 'number' ? null : { A: integer(percent.A, 100), B: integer(percent.B, 100) },
     block: block ? { ...block, index: integer(record(data.block).index) } : null,
     channels: { A: channel(channels.A), B: channel(channels.B) },
     error: nullableText(data.error) ?? (status === 'error' ? '视频状态无效或输出已停止' : null), dry_run: data.dry_run === true };

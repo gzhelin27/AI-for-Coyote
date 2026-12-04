@@ -7,8 +7,6 @@ import math
 import secrets
 import time
 
-from backend.output_multiplier import DEFAULT_OUTPUT_PERCENT, scaled_strength, validate_output_channel, validate_output_percent
-
 from .csv_timeline import find_interval
 from .waveforms import find_block
 
@@ -49,7 +47,6 @@ class VideoSession:
         self.session_id = session_id or secrets.token_urlsafe(24)
         self.epoch, self.sequence, self.position_ms = 1, 0, 0
         self.status, self.error, self.closed = 'paused', None, False
-        self.output_percent = dict.fromkeys(('A', 'B'), DEFAULT_OUTPUT_PERCENT)
         self._watch_enabled, self._watcher, self._work = watch, None, None
         self._revision, self._dirty, self._clear_required = 0, False, False
         self._observed_at, self._lease_until = clock(), 0.
@@ -77,35 +74,22 @@ class VideoSession:
             snap = self.output.snapshot(c)
             target = getattr(row, f'{c.lower()}_target') if row else 0
             pattern = getattr(block, f'{c.lower()}_pattern') if block else None
-            adjusted = scaled_strength(target, self.output_percent[c])
-            capped = min(adjusted, snap.cap) if snap.enabled else 0
+            capped = min(target, snap.cap)
             reason = (self.error or ('清零待确认' if self._clear_required else
-                      '通道已关闭' if not snap.enabled else
                       '未覆盖区间' if row is None else
                       '已停止' if self.status != 'playing' else
-                      '安全上限' if adjusted > snap.cap else
+                      '安全上限' if target > snap.cap else
                       '等待输出确认' if snap.strength != capped else None))
             channels[c] = {'target': target, 'capped_target': capped, 'strength': snap.strength,
-                           'pattern': pattern if self.status == 'playing' and capped else None,
+                           'pattern': pattern if self.status == 'playing' and target else None,
                            'reason': reason}
         return {'session_id': self.session_id, 'source_id': self.source_id,
                 'status': self.status, 'epoch': self.epoch, 'sequence': self.sequence,
                 'position_ms': self.position_ms,
-                'output_percent': dict(self.output_percent),
                 'row': None if row is None else {'start_ms': row.start_ms, 'end_ms': row.end_ms},
                 'block': None if block is None else {'start_ms': block.start_ms, 'end_ms': block.end_ms, 'index': block.index},
                 'channels': channels, 'error': self.error, 'dry_run': self.dry_run,
                 'clear_pending': self._clear_required or self.output.clearing}
-
-    def set_output_multiplier(self, channel, percent):
-        channel = validate_output_channel(channel)
-        percent = validate_output_percent(percent)
-        if self.closed or self.status in ('ended', 'error'):
-            raise RuntimeError('视频会话已结束')
-        if percent != self.output_percent[channel]:
-            self.output_percent[channel] = percent
-            if self.status == 'playing':
-                self._schedule()
 
     async def observe(self, observation):
         if self.closed:
@@ -236,7 +220,7 @@ class VideoSession:
         if channel not in ('A', 'B'):
             return False
         snapshot = self.output.snapshot(channel)
-        requested = scaled_strength(getattr(block, f'{channel.lower()}_target'), self.output_percent[channel])
+        requested = getattr(block, f'{channel.lower()}_target')
         if not requested or snapshot.blocked or not snapshot.enabled:
             return False
         if action.get('op') == 'hold_strength':
@@ -253,7 +237,6 @@ class VideoSession:
         while self._dirty:
             self._dirty = False
             revision = self._revision
-            driving_percent = dict(self.output_percent)
             if self._clear_required:
                 self._last_clear_attempt = self.clock()
                 try:
@@ -288,16 +271,11 @@ class VideoSession:
             block = find_block(self.plan, self.position_ms)
             try:
                 for channel in ('A', 'B'):
-                    if (revision != self._revision or self.status != 'playing'
-                            or driving_percent != self.output_percent):
+                    if revision != self._revision or self.status != 'playing':
                         break
                     snap = self.output.snapshot(channel)
-                    original = getattr(block, f'{channel.lower()}_target') if block else 0
-                    requested = scaled_strength(original, driving_percent[channel])
-                    if requested and snap.blocked:
-                        self._invalidate('paused', f'{channel} 通道安全状态阻止播放', bump_epoch=True)
-                        break
-                    if not requested or not snap.enabled:
+                    requested = getattr(block, f'{channel.lower()}_target') if block else 0
+                    if not requested:
                         if snap.strength or self._wave_keys[channel] is not None:
                             await self.output.clear((channel,))
                             owned = self.output.claim()
@@ -308,6 +286,9 @@ class VideoSession:
                                 self._invalidate('paused', '输出控制权已改变', bump_epoch=True)
                                 break
                         continue
+                    if snap.blocked or not snap.enabled:
+                        self._invalidate('paused', '通道安全状态阻止播放', bump_epoch=True)
+                        break
                     # Never increase beyond an observed block's safe end.
                     remaining = self._remaining(block, channel, append=False)
                     if remaining <= 0:
@@ -326,13 +307,10 @@ class VideoSession:
                         if revision != self._revision:
                             break
                         if not receipt.success:
-                            if self._superseded_multiplier(receipt, channel, driving_percent[channel]):
-                                break
                             raise RuntimeError(receipt.error)
                         self._record(channel, requested, receipt.strength, block.index,
                                      submitted_at, observed_at, observed_position, snap.cap)
-                    if (revision != self._revision or self.clock() >= self._lease_until
-                            or driving_percent != self.output_percent):
+                    if revision != self._revision or self.clock() >= self._lease_until:
                         break
                     pattern = getattr(block, f'{channel.lower()}_pattern')
                     key = (block.index, pattern)
@@ -342,8 +320,6 @@ class VideoSession:
                         if revision != self._revision:
                             break
                         if not receipt.success:
-                            if self._superseded_multiplier(receipt, channel, driving_percent[channel]):
-                                break
                             raise RuntimeError(receipt.error)
                         self._wave_keys[channel] = key
                         self._wave_until[channel] = self.clock() + receipt.duration_ms / 1000
@@ -353,18 +329,12 @@ class VideoSession:
                         if revision != self._revision:
                             break
                         if not receipt.success:
-                            if self._superseded_multiplier(receipt, channel, driving_percent[channel]):
-                                break
                             raise RuntimeError(receipt.error)
                         self._wave_until[channel] = max(self.clock(), self._wave_until[channel]) + receipt.duration_ms / 1000
             except Exception as exc:
                 if revision == self._revision:
                     self._invalidate('error', '设备输出未确认', bump_epoch=True,
                                      detail=_failure_detail(exc))
-
-    def _superseded_multiplier(self, receipt, channel, percent):
-        return (percent != self.output_percent[channel]
-                and receipt.error == 'retired video output authority')
 
     def _record(self, channel, target, strength, block_index, submitted_at,
                 observed_at, observed_position, cap):

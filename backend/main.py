@@ -417,7 +417,6 @@ def _novel_session_payload(session: NovelSessionState) -> dict[str, object]:
         "displayed_unit_count": session.displayed_unit_count,
         "total_unit_count": session.total_unit_count,
         "has_next": session.has_next,
-        "output_percent": session.output_percent,
     }
 
 
@@ -2816,25 +2815,6 @@ def make_app() -> FastAPI:
         await state.broadcast()
         return JSONResponse(payload)
 
-    @app.post("/api/story/sessions/{session_id}/output-multiplier")
-    async def api_story_output_multiplier(session_id: str, body: dict) -> JSONResponse:
-        try:
-            if state.timeline_session.to_state().session_id != session_id:
-                raise NovelSessionError("小说阅读会话已改变")
-            _assert_story_execution_identity(state, validate_plans=False)
-            await state.timeline_session.set_output_multiplier(
-                body.get("channel"), body.get("output_percent"), session_id=session_id,
-            )
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        except (PreparationError, NovelSessionError) as exc:
-            return _story_transition_error(state, exc)
-        except RuntimeError:
-            await state.broadcast()
-            return JSONResponse({"code": "story_output_failed", "error": "小说会话已改变或强度更新未确认"}, status_code=409)
-        await state.broadcast()
-        return JSONResponse(_novel_session_payload(state.novel_session.to_state()))
-
     @app.post("/api/story/next")
     async def api_story_next() -> JSONResponse:
         if getattr(state, "story_next_in_flight", False):
@@ -2872,7 +2852,6 @@ def make_app() -> FastAPI:
                             _assert_story_execution_identity(state)
                             if state.novel_session.final_unit_transition() != transition:
                                 raise PreparationError("preparation_conditions_changed")
-                            output_percent = state.novel_session.to_state().output_percent
                             prepared = await state.novel_session.prepare_finish()
                         await state.novel_session.persist_finish(prepared)
                         persisted = True
@@ -2883,8 +2862,7 @@ def make_app() -> FastAPI:
                             _assert_story_execution_identity(state)
                             return _novel_session_payload(await state.novel_session.start(plan, record.story,
                                 transition.story_map, source_encoding=record.encoding,
-                                dlc_version=state.story_planner_signature.dlc_version,
-                                output_percent=output_percent))
+                                dlc_version=state.story_planner_signature.dlc_version))
                     except BaseException as error:
                         if persisted:
                             await state.novel_session.session_controller.fail_finish(prepared)

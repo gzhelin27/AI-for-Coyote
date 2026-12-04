@@ -13,7 +13,6 @@ import type {
   ManualResult,
   NetworkInfo,
   NovelSessionState,
-  OutputChannel,
   ReaderTextSlice,
   ReplayHistoryItem,
   StoryAnalysisDetail,
@@ -289,8 +288,6 @@ export const api = {
   storyPrevious: () => j<NovelSessionState>("/api/story/previous", { method: "POST" }),
   storyNext: () => j<NovelSessionState>("/api/story/next", json({})),
   storyPause: () => j<NovelSessionState>("/api/story/pause", json({})),
-  storyOutputMultiplier: (sessionId: string, channel: OutputChannel, percent: number) => j<NovelSessionState>(
-    `/api/story/sessions/${encodeURIComponent(sessionId)}/output-multiplier`, json({ channel, output_percent: percent })),
   storyResume: (from: "current" | "chapter_start" | "beginning") =>
     j<NovelSessionState>("/api/story/resume", json({ from })),
   storyFinish: () => j<StoryFinishResult>("/api/story/finish", json({})),

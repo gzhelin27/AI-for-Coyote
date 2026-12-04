@@ -151,11 +151,6 @@ def install_video_routes(app, state, root: Path, *, session_factory=None):
                         task.exception()
                 cleanup.add_done_callback(completed)
             return await legacy_handler(request, call_next, handoff_required=False)
-        if (request.method == 'POST' and path.startswith('/api/story/sessions/')
-                and path.endswith('/output-multiplier')):
-            if needs_handoff():
-                return JSONResponse({'code': 'story_transition_invalid'}, status_code=409)
-            return await legacy_handler(request, call_next, handoff_required=False)
         if (request.method == 'POST' and not path.startswith('/api/video')
                 and any(path == prefix or path.startswith(prefix + '/') for prefix in _HANDOFF)):
             return await legacy_handler(request, call_next, handoff_required=needs_handoff())
@@ -288,17 +283,6 @@ def install_video_routes(app, state, root: Path, *, session_factory=None):
     async def current_state():
         session = state.video_session
         return session.state() if session is not None else {'session': None}
-
-    @app.post('/api/video/sessions/{session_id}/output-multiplier')
-    async def set_output_multiplier(session_id: str, body: dict):
-        session = active(session_id)
-        try:
-            session.set_output_multiplier(body.get('channel'), body.get('output_percent'))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(409, str(exc)) from exc
-        return session.state()
 
     @app.post('/api/video/sessions/{session_id}/stop')
     async def stop_session(session_id: str):

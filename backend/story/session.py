@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
 
-from backend.output_multiplier import DEFAULT_OUTPUT_PERCENT
 from backend.timeline.models import SCHEMA_VERSION, SessionStatus
 from backend.timeline.replay_store import ReplaySummary
 from backend.timeline.session import (
@@ -71,7 +69,6 @@ class NovelSessionState:
     total_unit_count: int = 0
     has_next: bool = False
     displayed_unit_ranges: tuple[tuple[int, str, int, int], ...] = ()
-    output_percent: dict[str, int] = field(default_factory=lambda: dict.fromkeys(("A", "B"), DEFAULT_OUTPUT_PERCENT))
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +132,6 @@ class NovelSessionController:
         *,
         source_encoding: str | None = None,
         dlc_version: str | None = None,
-        output_percent: Mapping[str, int] | None = None,
     ) -> NovelSessionState:
         async with self._lock:
             try:
@@ -198,7 +194,6 @@ class NovelSessionController:
                     seed=plan.seed,
                     cycle_gap_policy=plan.timeline_request.cycle_gap_policy,
                     archive=archive,
-                    output_percent=output_percent,
                 )
             finally:
                 self._reconcile_with_session()
@@ -435,7 +430,6 @@ class NovelSessionController:
             displayed_unit_count=(cursor + 1 if event is not None else 0),
             total_unit_count=total_unit_count,
             has_next=(event is not None and cursor + 1 < total_unit_count),
-            output_percent=dict(self._session.output_percent),
             displayed_unit_ranges=(
                 tuple(
                     (index, item.id, item.start_offset, item.end_offset)

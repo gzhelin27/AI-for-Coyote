@@ -73,26 +73,6 @@ class ManualNextOutputTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(record.completed)
             self.assertEqual(record.interruption_reason, "event_change")
 
-    async def test_output_multiplier_updates_active_and_following_units(self):
-        await self.start(b_mode=DirectiveMode.KEEP)
-        self.h.clock.advance(30)
-        await self.controller.set_output_multiplier("A", 105)
-        self.assertEqual(self.h.safety.current, {"A": 21, "B": 18})
-        await self.controller.set_output_multiplier("B", 95)
-        await self.controller.advance_manual_planned()
-        self.assertEqual(self.h.safety.current, {"A": 25, "B": 17})
-        record = self.controller.recorded_cycles[0]
-        self.assertEqual([(change.offset_ms, change.requested_strength, change.effective_strength)
-                          for change in record.strength_changes], [(30, 21, 21)])
-        await self.controller.set_output_multiplier("A", 95)
-        self.assertEqual(self.h.safety.current, {"A": 25, "B": 17})
-        await self.controller.pause()
-        self.assertEqual(self.h.safety.current, {"A": 0, "B": 0})
-        await self.controller.set_output_multiplier("A", 50)
-        self.assertEqual(self.h.safety.current, {"A": 0, "B": 0})
-        await self.controller.resume_planned(1)
-        self.assertEqual(self.h.safety.current, {"A": 15, "B": 17})
-
     async def test_next_preserves_strength_under_runtime_step_limit(self):
         self.h.safety.max_step = 10
         await self.start()
@@ -170,24 +150,6 @@ class ManualNextOutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(advanced.channels["A"].phase, "cycle")
         self.assertEqual(advanced.channels["A"].pattern, "next")
         self.assertEqual(self.h.safety.current["A"], 25)
-
-    async def test_multiplier_in_gap_sends_strength_without_starting_waveform(self):
-        self.h.safety.dry_run = False  # The relay is a synchronous in-memory fake.
-        self.h.cycle_rngs["B"].feed((10,))
-        await self.start()
-        self.h.clock.advance(100)
-        for _ in range(20):
-            if all(runner.state().phase is RunnerPhase.GAP for runner in self.controller.runners.values()):
-                break
-            await asyncio.sleep(0)
-        self.assertTrue(all(runner.state().phase is RunnerPhase.GAP for runner in self.controller.runners.values()))
-        self.h.safety.pulse_until.update(A=0, B=0)
-        self.h.relay.sent_frames.clear()
-        await self.controller.set_output_multiplier("A", 110)
-        await self.controller.set_output_multiplier("B", 110)
-        self.assertCountEqual(relay_output_operations(self.h.relay.sent_frames),
-                              [("strength_delta", 0, 2), ("strength_delta", 1, 2)])
-        self.assertFalse(self.h.loop.loop_tasks)
 
     async def test_next_preserves_keep_channel_while_replacing_set_channel(self):
         await self.start(b_mode=DirectiveMode.KEEP)

@@ -635,8 +635,6 @@ class GameLoop:
             actions,
             intent=OutputIntentKind.TIMELINE_OR_REPLAY,
             owner_generations=owner_generations,
-            # Timeline owners schedule their own waveforms, including silent gaps.
-            waveform_managed_channels=tuple(sorted(required)),
         )
 
     async def set_autopilot(self, enabled: bool) -> None:
