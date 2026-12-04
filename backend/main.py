@@ -1978,6 +1978,12 @@ class AppState:
         await self.broadcast()
 
     # ---------- 中继事件 ----------
+    def _block_disconnected_output(self) -> None:
+        self.loop.require_output_clear()
+        video = getattr(self, "video_session", None)
+        if video is not None and not video.closed:
+            video.interrupt("device_disconnected")
+
     async def on_relay_event(self, event: str, payload: dict) -> None:
         if event == "slots_patch":
             # Replaying the cumulative cache here can turn an old waveform
@@ -1996,7 +2002,8 @@ class AppState:
             # 首次配对成功：AI 主动开场（挑逗 + 第一个轻微试探）
             self.auto_opened = True
             asyncio.create_task(self._auto_open_and_broadcast())
-        if event == "client_disconnected":
+        if event in ("client_disconnected", "disconnected", "output_target_lost"):
+            AppState._block_disconnected_output(self)
             async with self.timeline_transition_lock:
                 self.story_preparation_start_revision = getattr(self, "story_preparation_start_revision", 0) + 1
                 owner = self.story_runtime_owner
@@ -2007,9 +2014,11 @@ class AppState:
                     planning = self._cancel_story_planning_now()
             await self._settle_story_planning(planning)
             async with self.timeline_transition_lock:
-                await self.loop.on_client_disconnected()
-                await self.set_sensors(False)
-            self.logger.warning("APP 断开，自动清零并停止循环波形")
+                try:
+                    await self.loop.on_client_disconnected()
+                finally:
+                    await self.set_sensors(False)
+            self.logger.warning("设备控制链中断，已暂停输出并请求清零")
         await self.broadcast()
 
     async def _auto_open_and_broadcast(self) -> None:

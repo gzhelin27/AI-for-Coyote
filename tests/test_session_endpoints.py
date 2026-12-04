@@ -2364,6 +2364,14 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.harness.store.list(), [])
         self.state.set_sensors.assert_awaited_with(False)
 
+    async def test_control_link_disconnect_pauses_existing_session(self):
+        self.assertEqual((await self.client.post("/api/session/start")).status_code, 200)
+        await self._automatic_turn()
+        await self.state.on_relay_event("disconnected", {})
+        self.assertEqual(self.harness.controller.to_state().status, SessionStatus.PAUSED)
+        self.assertEqual(self.harness.store.list(), [])
+        self.state.set_sensors.assert_awaited_with(False)
+
     async def test_disconnect_session_lifecycle_cannot_be_disabled(self):
         self.harness.cfg["safety"]["auto_clear_on_disconnect"] = False
         started = await self.client.post("/api/session/start")
