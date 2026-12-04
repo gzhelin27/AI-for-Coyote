@@ -22,6 +22,7 @@ from .models import (
     DirectiveMode,
     PlotEvent,
     ReplayManifest,
+    ReplayRunResult,
     SessionState,
     SessionStatus,
     Timeline,
@@ -211,6 +212,7 @@ class SessionController:
         self._player: RecordedCyclePlayer | None = None
         self._player_watcher: asyncio.Task[None] | None = None
         self._replay_identity_adjusted = False
+        self._last_replay: ReplayRunResult | None = None
         self._plot_events: list[PlotEvent] = []
         self._cycle_records: dict[tuple[str, int], CycleRecord] = {}
         self._retained: dict[str, CycleDirective] = {}
@@ -1279,6 +1281,7 @@ class SessionController:
                 if self._player is not None:
                     self._set_status(SessionStatus.FINISHING)
                     await self._player.stop()
+                    self._remember_replay_result(self._player, "stopped")
                 self._reset_idle()
                 return self.to_state()
 
@@ -1324,6 +1327,7 @@ class SessionController:
             current_event_id=self._current_event_id,
             adjusted=adjusted or self._replay_identity_adjusted,
             channels=self.channel_states(),
+            last_replay=self._last_replay,
         )
 
     def channel_states(self) -> dict[str, ChannelPlaybackState]:
@@ -1528,6 +1532,12 @@ class SessionController:
             if self._runner_watchers.get(channel) is asyncio.current_task():
                 self._runner_watchers.pop(channel, None)
 
+    def _remember_replay_result(self, player: RecordedCyclePlayer, outcome: str) -> None:
+        if self._replay_id is not None:
+            self._last_replay = ReplayRunResult(
+                self._replay_id, outcome, player.adjusted or self._replay_identity_adjusted
+            )
+
     async def _watch_player(self, player: RecordedCyclePlayer) -> None:
         try:
             await player.wait()
@@ -1536,6 +1546,7 @@ class SessionController:
         except Exception:
             async with self._lock:
                 if self._player is player and self._status is SessionStatus.REPLAYING:
+                    self._remember_replay_result(player, "failed")
                     self._set_status(
                         SessionStatus.PAUSED
                         if player.cleared
@@ -1544,6 +1555,7 @@ class SessionController:
             return
         async with self._lock:
             if self._player is player and self._status is SessionStatus.REPLAYING:
+                self._remember_replay_result(player, "completed")
                 self._reset_idle()
 
     def _start_player_watcher_locked(self, player: RecordedCyclePlayer) -> None:

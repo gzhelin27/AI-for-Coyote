@@ -956,6 +956,26 @@ class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(controller.to_state().status, SessionStatus.IDLE)
         self.assertEqual(controller.clear_calls, [None])
 
+    async def test_capped_replay_result_survives_the_return_to_idle(self):
+        controller = SessionHarness.create(seed=31)
+        self.addAsyncCleanup(controller.close)
+        controller.game_loop.caps["A"] = 5
+        bundle = make_replay_bundle([0], "completed")
+        controller.store.save(bundle.manifest, bundle.timeline)
+        await controller.start_replay(bundle.manifest.replay_id)
+        for _ in range(30):
+            if controller.to_state().status is SessionStatus.IDLE:
+                break
+            remaining = controller.clock.next_remaining_ms
+            if remaining is not None:
+                controller.clock.advance(remaining)
+            await asyncio.sleep(0)
+        result = controller.to_state().to_dict()
+        self.assertEqual(result["status"], "idle")
+        self.assertEqual(result["last_replay"], {
+            "replay_id": bundle.manifest.replay_id, "outcome": "completed", "adjusted": True,
+        })
+
     async def test_start_replay_rejects_none_cursor_before_output(self):
         controller = SessionHarness.create(seed=36)
         self.addAsyncCleanup(controller.close)

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { invalidateStateRefresh, refreshAppState } from "../stateRefresh";
 import { useApp } from "../store";
-import type { ReplayHistoryItem, TimelineSessionState } from "../types";
+import type { ReplayHistoryItem, ReplayRunResult, TimelineSessionState } from "../types";
 
 interface Props {
   historyOnly: boolean;
@@ -33,6 +33,12 @@ function formatDate(value: string | null): string {
   if (!value) return "日期未提供";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function replayResultLabel(result: ReplayRunResult): string {
+  if (result.outcome === "failed") return "重放失败";
+  if (result.outcome === "stopped") return "重放已停止";
+  return result.adjusted ? "重放完成，已调整或无法验证精确性" : "重放完成，按归档执行";
 }
 
 export default function ReplayPanel({ historyOnly }: Props) {
@@ -80,6 +86,10 @@ export default function ReplayPanel({ historyOnly }: Props) {
   };
 
   const isReplay = timeline.mode === "replay";
+  const lastReplay = timeline.lastReplay;
+  const activeReplayLabel = timeline.adjusted
+    ? "本次重放已调整或无法验证精确性"
+    : "本次重放按归档执行";
   const isPlaybackPaused = isReplay && timeline.status === "paused";
   const controls =
     timeline.status === "idle" ? (
@@ -132,7 +142,7 @@ export default function ReplayPanel({ historyOnly }: Props) {
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold text-text">历史</h1>
-            <p className="mt-1 text-xs text-muted">已完成的会话可精确重放或下载归档。</p>
+            {isReplay && <p className="mt-1 text-xs text-muted" role="status">{activeReplayLabel}</p>}
           </div>
           <button
             onClick={() => void refreshHistory()}
@@ -156,9 +166,12 @@ export default function ReplayPanel({ historyOnly }: Props) {
                     <div className="mt-1 text-xs text-muted">{formatDate(item.completedAt)} · DLC：{item.dlc}</div>
                     <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
                       <span className="rounded-md border border-line bg-ink3 px-2 py-0.5 text-muted">循环数：{item.cycleCount}</span>
-                      <span className={`rounded-md border px-2 py-0.5 ${item.exact ? "border-line2 bg-accent/10 text-accent" : "border-warn/50 bg-warn/10 text-warn"}`}>
-                        {item.exact ? "已完成 · 精确" : "已完成 · 已调整"}
-                      </span>
+                      <span className="rounded-md border border-line px-2 py-0.5 text-muted">已完成录制</span>
+                      {lastReplay?.replayId === item.replayId && (
+                        <span className="rounded-md border border-line px-2 py-0.5 text-muted" role="status">
+                          最近一次{replayResultLabel(lastReplay)}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex flex-none gap-2">
@@ -190,6 +203,11 @@ export default function ReplayPanel({ historyOnly }: Props) {
           <div className="mt-0.5 text-[11px] text-muted">
             {timeline.mode === "replay" ? "重放中" : timeline.mode === "autopilot" ? "自动运行" : "尚未开始"} · 位置 {timeline.cursor}
           </div>
+          {(isReplay || lastReplay) && (
+            <div className="mt-1 text-xs text-muted" role="status">
+              {isReplay ? activeReplayLabel : lastReplay && `最近一次${replayResultLabel(lastReplay)}`}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">{controls}</div>
       </div>

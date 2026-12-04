@@ -513,6 +513,29 @@ def _idle_channel_states() -> dict[str, ChannelPlaybackState]:
     return {channel: ChannelPlaybackState() for channel in _CHANNELS}
 
 
+@dataclass(frozen=True, slots=True)
+class ReplayRunResult:
+    replay_id: str
+    outcome: str
+    adjusted: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.replay_id, str) or not self.replay_id:
+            raise ValueError("replay result requires a replay ID")
+        if self.outcome not in ("completed", "failed", "stopped"):
+            raise ValueError("invalid replay outcome")
+        if not isinstance(self.adjusted, bool):
+            raise ValueError("adjusted must be a boolean")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"replay_id": self.replay_id, "outcome": self.outcome, "adjusted": self.adjusted}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReplayRunResult:
+        data = _require_mapping(data, "replay result")
+        return cls(data.get("replay_id"), data.get("outcome"), data.get("adjusted"))
+
+
 @dataclass(frozen=True)
 class SessionState:
     status: SessionStatus
@@ -523,6 +546,7 @@ class SessionState:
     current_event_id: str | None = None
     adjusted: bool = False
     channels: Mapping[str, ChannelPlaybackState] | None = None
+    last_replay: ReplayRunResult | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.status, SessionStatus):
@@ -552,6 +576,7 @@ class SessionState:
             "cursor": self.cursor,
             "current_event_id": self.current_event_id,
             "adjusted": self.adjusted,
+            **({"last_replay": self.last_replay.to_dict()} if self.last_replay is not None else {}),
             "channels": {
                 channel: self.channels[channel].to_dict()
                 for channel in ("A", "B")
@@ -573,6 +598,8 @@ class SessionState:
             cursor=data.get("cursor", 0),
             current_event_id=data.get("current_event_id"),
             adjusted=data.get("adjusted", False),
+            last_replay=(ReplayRunResult.from_dict(data["last_replay"])
+                         if data.get("last_replay") is not None else None),
             channels=(
                 {
                     channel: ChannelPlaybackState.from_dict(data["channels"][channel])

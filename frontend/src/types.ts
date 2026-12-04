@@ -267,12 +267,19 @@ export interface ChannelCycleState {
   nextCycleAtMs: number | null;
 }
 
+export interface ReplayRunResult {
+  replayId: string;
+  outcome: "completed" | "failed" | "stopped";
+  adjusted: boolean;
+}
+
 export interface TimelineSessionState {
   sessionId: string | null;
   status: "idle" | "running" | "paused" | "finishing" | "replaying";
   mode: "autopilot" | "replay" | null;
   cursor: number;
   adjusted: boolean;
+  lastReplay?: ReplayRunResult;
   channels: { A: ChannelCycleState; B: ChannelCycleState };
 }
 
@@ -283,6 +290,7 @@ export interface BackendSessionState {
   mode?: string | null;
   cursor?: number;
   adjusted?: boolean;
+  last_replay?: { replay_id?: string; outcome?: string; adjusted?: boolean };
   channels?: Partial<Record<"A" | "B", BackendRunnerState>>;
 }
 
@@ -306,7 +314,6 @@ export interface ReplayHistoryItem {
   dlc: string;
   cycleCount: number;
   status: "completed";
-  exact: boolean;
 }
 
 export interface ReplaySummary {

@@ -42,6 +42,19 @@ test("replay session channel state overrides legacy runner fallback", () => {
   });
 });
 
+test("idle replay state retains the last run outcome separately from live adjustment", () => {
+  const timeline = mapTimelineState({
+    status: "idle",
+    adjusted: false,
+    last_replay: { replay_id: "replay-7", outcome: "completed", adjusted: true },
+  });
+  assert.equal(timeline.adjusted, false);
+  assert.deepEqual(timeline.lastReplay, {
+    replayId: "replay-7", outcome: "completed", adjusted: true,
+  });
+  assert.equal(mapTimelineState({status: "replaying", adjusted: true}).adjusted, true);
+});
+
 test("state synchronization rejects stale HTTP and WebSocket snapshots across reconnect epochs", () => {
   const gate = new StateSyncGate();
   const epoch = gate.beginRealtimeEpoch();

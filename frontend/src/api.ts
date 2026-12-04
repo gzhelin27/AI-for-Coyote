@@ -163,12 +163,18 @@ export function mapTimelineState(
 ): TimelineSessionState {
   const status = mapStatus(session?.status);
   const mode = session?.mode === "autopilot" || session?.mode === "replay" ? session.mode : null;
+  const last = session?.last_replay;
+  const outcome = last?.outcome;
+  const lastReplay: TimelineSessionState["lastReplay"] = typeof last?.replay_id === "string" && typeof last.adjusted === "boolean"
+    && (outcome === "completed" || outcome === "failed" || outcome === "stopped")
+    ? { replayId: last.replay_id, outcome, adjusted: last.adjusted } : undefined;
   return {
     sessionId: typeof session?.session_id === "string" ? session.session_id : null,
     status,
     mode,
     cursor: typeof session?.cursor === "number" ? session.cursor : 0,
     adjusted: session?.adjusted === true,
+    ...(lastReplay ? { lastReplay } : {}),
     channels: {
       A: mapChannel(session?.channels?.A ?? runners?.A, status),
       B: mapChannel(session?.channels?.B ?? runners?.B, status),
@@ -203,7 +209,6 @@ function mapReplaySummary(raw: BackendReplaySummary): ReplayHistoryItem {
     dlc: profile ? `${role} · ${profile}` : role,
     cycleCount: typeof raw.cycle_count === "number" && raw.cycle_count >= 0 ? raw.cycle_count : 0,
     status: "completed",
-    exact: raw.adjusted !== true,
   };
 }
 
