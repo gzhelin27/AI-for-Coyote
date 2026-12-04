@@ -45,7 +45,7 @@ from .config import (
     save_device_channels,
 )
 from .game_loop import GameLoop
-from .llm import LLM, StructuredResponseError
+from .llm import LLM, StructuredResponseError, llm_service_origin
 from .logging_utils import setup_logging
 from .provenance import dlc_provenance, runtime_content_fingerprint
 from .relay_client import RelayClient
@@ -3788,15 +3788,6 @@ def make_app() -> FastAPI:
             }
         )
 
-    def _llm_origin(base_url: str) -> tuple[str, str, int] | None:
-        try:
-            url = httpx.URL(base_url)
-        except (ValueError, httpx.InvalidURL):
-            return None
-        if url.scheme not in ("http", "https") or not url.host or url.userinfo:
-            return None
-        return url.scheme, url.host, url.port or (443 if url.scheme == "https" else 80)
-
     def _patch_llm_text(text: str, api_key: str, base_url: str, model: str) -> str:
         """文本级更新 config.yaml 的 llm 小节（仅 2 空格缩进键），保留其余注释与内容。"""
         fields = {"base_url": json.dumps(base_url), "model": json.dumps(model)}
@@ -3824,7 +3815,7 @@ def make_app() -> FastAPI:
         api_key = str(body.get("api_key") or "").strip()
         base_url = str(body.get("base_url") or "").strip()
         model = str(body.get("model") or "").strip()
-        origin = _llm_origin(base_url)
+        origin = llm_service_origin(base_url)
         if origin is None or not model:
             return JSONResponse({"error": "请填写有效的 HTTP(S) 地址与模型名"}, status_code=400)
         owner: _StoryRuntimeOwner | None = None
@@ -3862,7 +3853,7 @@ def make_app() -> FastAPI:
                         "story_runtime_busy", "story runtime is already active"
                     )
                 llm = cfg.setdefault("llm", {})
-                if not api_key and origin != _llm_origin(str(llm.get("base_url") or "")):
+                if not api_key and origin != llm_service_origin(str(llm.get("base_url") or "")):
                     return JSONResponse({"error": "更换服务来源时请填写该服务的 API Key"}, status_code=400)
                 state._invalidate_story_runtime_identity()
                 cfg_path = PROJECT_ROOT / "config" / "config.yaml"
@@ -3911,9 +3902,9 @@ def make_app() -> FastAPI:
         api_key = str(body.get("api_key") or "").strip()
         base = str(body.get("base_url") or "").strip()
         model = str(body.get("model") or "").strip()
-        origin = _llm_origin(base)
+        origin = llm_service_origin(base)
         llm = cfg.get("llm", {})
-        if not api_key and origin is not None and origin == _llm_origin(str(llm.get("base_url") or "")):
+        if not api_key and origin is not None and origin == llm_service_origin(str(llm.get("base_url") or "")):
             api_key = str(llm.get("api_key") or "")
         if not api_key or origin is None or not model:
             return JSONResponse({"ok": False, "error": "请先填写 API Key、地址与模型名"})

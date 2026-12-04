@@ -2525,6 +2525,21 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
+    async def test_vision_does_not_inherit_the_main_key_across_origins(self):
+        llm_config = dict(self.state.cfg["llm"], api_key="mock-main-key",
+                          base_url="https://model.invalid/v1")
+        for url, explicit, expected in (
+            ("http://127.0.0.1:11434/v1", "", ""),
+            ("https://model.invalid:443/vision", "", "mock-main-key"),
+            ("https://vision.invalid/v1", "mock-vision-key", "mock-vision-key"),
+        ):
+            llm_config["vision"] = {"base_url": url, "api_key": explicit}
+            client = main_module.LLM({"llm": llm_config})
+            try:
+                self.assertEqual(client.vision_api_key, expected)
+            finally:
+                await client.client.aclose()
+
     async def test_llm_blank_key_is_only_reused_for_configured_origin(self):
         llm = self.state.cfg["llm"]
         llm.update(base_url="https://configured.invalid/v1", api_key="mock-environment-key")

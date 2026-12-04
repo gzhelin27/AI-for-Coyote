@@ -14,6 +14,15 @@ import httpx
 logger = logging.getLogger("ai-for-coyote.llm")
 
 
+def llm_service_origin(base_url: str) -> tuple[str, str, int] | None:
+    try:
+        url = httpx.URL(base_url)
+    except (ValueError, httpx.InvalidURL):
+        return None
+    if url.scheme not in ("http", "https") or not url.host or url.userinfo:
+        return None
+    return url.scheme, url.host, url.port or (443 if url.scheme == "https" else 80)
+
 class StructuredResponseError(RuntimeError):
     """One structured model request or response failed validation."""
 
@@ -357,7 +366,12 @@ class LLM:
         self.vision_url = (
             f"{v_base.rstrip('/')}/chat/completions" if v_base else self.url
         )
-        self.vision_api_key = str(v.get("api_key") or "").strip() or self.api_key
+        self.vision_api_key = str(v.get("api_key") or "").strip()
+        main_origin = llm_service_origin(base)
+        if not self.vision_api_key and (
+            not v_base or (main_origin is not None and llm_service_origin(v_base) == main_origin)
+        ):
+            self.vision_api_key = self.api_key
         self.vision_model = v_model or self.model
         self.vision_timeout = float(v.get("timeout_s", llm_cfg.get("timeout_s", 60)))
 
