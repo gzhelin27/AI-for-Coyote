@@ -288,7 +288,11 @@ class RelayClient:
         ws = self.ws
         if ws is None:
             return FrameDelivery.NOT_SENT
-        encoded = json.dumps(frame, ensure_ascii=False)
+        try:
+            encoded = json.dumps(frame, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return FrameDelivery.NOT_SENT
+        target_generation = self.output_target_generation
         data = frame.get("data") or {}
         operation = data.get("data") or {}
         if data.get("m") in ("device.op", "device.op.clear"):
@@ -319,8 +323,12 @@ class RelayClient:
             self._pending_channels[key] = operation.get("c")
         try:
             await ws.send(encoded)
+            if ws is not self.ws or target_generation != self.output_target_generation:
+                return FrameDelivery.UNCONFIRMED
             if pending is not None:
                 response = await asyncio.wait_for(pending, self.rpc_timeout_s)
+                if ws is not self.ws or target_generation != self.output_target_generation:
+                    return FrameDelivery.UNCONFIRMED
                 result = response.get("result")
                 if response.get("error") or not isinstance(result, dict):
                     return FrameDelivery.UNCONFIRMED
@@ -382,7 +390,12 @@ class RelayClient:
             )
             if not safe:
                 raise ValueError("clear batch cannot contain positive output")
-        return list(await asyncio.gather(*(self.send_frame(frame) for frame in frames)))
+        ws = self.ws
+        generation = self.output_target_generation
+        results = await asyncio.gather(*(self.send_frame(frame) for frame in frames))
+        if ws is not self.ws or generation != self.output_target_generation:
+            return [False] * len(frames)
+        return list(results)
 
     async def _emit(self, event: str, payload: dict) -> None:
         if self.on_event:

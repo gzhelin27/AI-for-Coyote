@@ -163,6 +163,17 @@ class RelayAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(dropped)
         self.assertEqual(self.phone.sent, [])
 
+    async def test_target_change_after_receipt_queued_cannot_confirm_old_clear(self):
+        self.relay._refresh_output_target()
+        self.phone.auto_clear_ack = False
+        frame = self.ops.clear("phone", "slot", 0)
+        task = await self.pending_send(frame)
+        self.phone.respond(frame, {})
+        self.relay._handle_frame({"type": "message", "clientId": "phone", "data": {
+            "t": "ev", "ev": "devices.snapshot", "devices": [{"slotId": "replacement"}],
+        }})
+        self.assertFalse(await task)
+
     async def test_device_reappearance_notifies_the_app_to_retry_clear(self):
         seen = []
 
