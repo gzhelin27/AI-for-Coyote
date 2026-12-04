@@ -178,7 +178,8 @@ class RecordedCyclePlayer:
         # An enqueue receipt still cannot prove which frames the device emitted.
         self._adjusted = (
             (manifest is not None and not timeline.records_interruptions)
-            or any(not cycle.completed for cycle in timeline.cycles)
+            or any(not cycle.completed or cycle.interruption_reason not in (None, "event_change")
+                   for cycle in timeline.cycles)
         )
         self._loaded = True
         self._running = False
@@ -300,7 +301,7 @@ class RecordedCyclePlayer:
                 record = self._ordered_cycles[ordered_index]
                 await self._sleep_until(record.active_start_offset_ms)
                 effective_strength = await self._play_cycle(record)
-                if record.interrupted_after_ms is not None:
+                if record.interrupted_after_ms is not None or record.interruption_reason == "plot_stop":
                     heappush(pending_clears, (self._recorded_end(record), ordered_index))
                 self._started_cycles[record.channel] = (
                     ordered_index,
@@ -340,13 +341,19 @@ class RecordedCyclePlayer:
             await self._sleeper.sleep(remaining_ms)
 
     async def _clear_interruption(self, index: int) -> None:
-        channel = self._ordered_cycles[index].channel
+        record = self._ordered_cycles[index]
+        channel = record.channel
+        keep_strength = record.interruption_reason == "event_change"
         started = self._started_cycles.get(channel)
         if started is None or started[0] != index:
             return
         clear = getattr(self._executor, "clear_replay_prefix", None)
         if callable(clear) and self._owner_generations is not None:
-            self._owner_generations[channel] = await clear(channel, self._owner_generations[channel])
+            self._owner_generations[channel] = await clear(
+                channel, self._owner_generations[channel], keep_strength=keep_strength
+            )
+        elif keep_strength and callable(replace := getattr(self._executor, "replace_timeline_waveform", None)):
+            await replace(channel)
         else:
             action = {"op": "clear", "channel": channel}
             executed, dropped = await self._executor.clear_output(channel)

@@ -42,6 +42,17 @@ class RecordedCyclePlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(harness.sleeper.sleep_calls, [150, 30, 200])
         self.assertTrue(harness.player.adjusted)
 
+    async def test_gap_stop_clears_its_channel_before_next_channel_cycle(self):
+        first = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=10)
+        stopped = replace(first, actual_gap_ms=50, interruption_reason="plot_stop")
+        other = replace(first, channel="B", active_start_offset_ms=300)
+        harness = ReplayHarness([stopped, other])
+        self.addAsyncCleanup(harness.close)
+        await harness.player.start()
+        await harness.player.wait()
+        self.assertEqual(harness.sleeper.sleep_calls, [250, 50, 400])
+        self.assertEqual(harness.executor.clear_calls, ["A", None])
+
     async def test_legacy_archive_is_adjusted_even_if_all_stored_cycles_are_complete(self):
         harness = ReplayHarness.from_strength(original=20, current_cap=40)
         self.addAsyncCleanup(harness.close)

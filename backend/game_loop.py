@@ -2764,13 +2764,18 @@ class GameLoop:
             "sent": sent,
         }
 
-    async def replace_timeline_waveform(self, channel: str) -> None:
+    async def replace_timeline_waveform(
+        self, channel: str, *, expected_generation: int | None = None
+    ) -> None:
         """Discard the old queue without resetting confirmed intensity.
 
         This is normal timeline work: pending safety clears/reductions outrank
         it, and a failed queue acknowledgement must abort the transition.
         """
         async def transport(confirmed):
+            if (expected_generation is not None
+                    and not self.output_coordinator.is_current(channel, expected_generation)):
+                return TransportOutcome(sent=False, error="stale waveform output owner")
             if confirmed.strength is None or self.safety.estop_active:
                 return TransportOutcome(sent=False, error="output state is unconfirmed")
             if not self.safety.dry_run:
@@ -2808,8 +2813,13 @@ class GameLoop:
             return await self.execute_actions([action])
         return await self.execute_actions([action], _clear_ownership=_clear_ownership)
 
-    async def clear_replay_prefix(self, channel: str, generation: int) -> int:
+    async def clear_replay_prefix(
+        self, channel: str, generation: int, *, keep_strength: bool
+    ) -> int:
         """Clear one recorded interruption while preserving the replay's ownership."""
+        if keep_strength:
+            await self.replace_timeline_waveform(channel, expected_generation=generation)
+            return generation
         coordinator = self.output_coordinator
         if not coordinator.is_current(channel, generation):
             raise RuntimeError("replay output owner changed before recorded clear")

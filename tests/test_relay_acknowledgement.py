@@ -274,6 +274,23 @@ class RelayAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(dropped)
         self.assertEqual(len(self.phone.sent), before)
 
+    async def test_replay_event_change_clears_queue_without_zeroing_strength(self):
+        harness = make_game_loop_for_test(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        loop = harness.loop
+        harness.safety.dry_run = True
+        owner = loop.begin_timeline_output(("A",))
+        _, dropped = await loop.execute_timeline_actions([
+            {"op": "hold_strength", "channel": "A", "value": 20},
+            {"op": "pulse_cycle", "channel": "A", "pattern": "呼吸"},
+        ], owner)
+        self.assertFalse(dropped)
+        strength = harness.safety.current["A"]
+        generation = await loop.clear_replay_prefix("A", owner["A"], keep_strength=True)
+        self.assertGreater(strength, 0)
+        self.assertEqual(generation, owner["A"])
+        self.assertEqual(harness.safety.current["A"], strength)
+        self.assertIsNone(loop.output_coordinator.confirmed("A").waveform)
+
     async def test_malformed_response_id_does_not_disconnect_or_confirm(self):
         frame = self.ops.add_strength('phone', 'slot', 0, 10)
         task = await self.pending_send(frame)
