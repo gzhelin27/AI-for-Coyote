@@ -1121,19 +1121,13 @@ class GameLoop:
             if not ready:
                 return TransportOutcome(sent=False, error="device is not connected")
             delta = effective_strength - current
-            frames = (
-                [
-                    self.ops.add_strength(
-                        client_id,
-                        slot_id,
-                        CHANNEL[channel],
-                        delta,
-                    )
-                ]
-                if delta
-                else []
-            )
-            sent = all(await self._send_all(frames))
+            delivery = FrameDelivery.CONFIRMED
+            if delta:
+                frame = self.ops.add_strength(client_id, slot_id, CHANNEL[channel], delta)
+                delivery = await self._send_relative_strength(frame)
+            if delivery is FrameDelivery.UNCONFIRMED:
+                self._block_unconfirmed_strength(channel)
+            sent = delivery is FrameDelivery.CONFIRMED
             return TransportOutcome(
                 sent=sent,
                 effective={"strength": effective_strength} if sent else None,
@@ -2243,10 +2237,9 @@ class GameLoop:
                 simulated = True
             else:
                 try:
-                    delivery = getattr(self.relay, "send_frame_delivery", None)
-                    if callable(delivery) and cmd["kind"] in ("hold", "add", "temp"):
+                    if cmd["kind"] in ("hold", "add", "temp"):
                         # These commands consist of one relative strength RPC.
-                        status = await delivery(frames[0])
+                        status = await self._send_relative_strength(frames[0])
                         primary_sent = status is FrameDelivery.CONFIRMED
                         primary_error = None
                         if status is FrameDelivery.UNCONFIRMED:
@@ -2276,8 +2269,7 @@ class GameLoop:
                         channel, confirmed, helper_cmd, state
                     )
                 if state.get("strength_unconfirmed"):
-                    coordinator.require_clear(channel)
-                    self._cancel_loops(channel, reset_pulse=False)
+                    self._block_unconfirmed_strength(channel)
                 return TransportOutcome(sent=False, error=state["error"])
 
             if cmd["kind"] in ("pulse", "pulse_cycle"):
@@ -2648,6 +2640,18 @@ class GameLoop:
                 )
             )
         return frames
+
+    async def _send_relative_strength(self, frame: dict) -> FrameDelivery:
+        send = getattr(self.relay, "send_frame_delivery", None)
+        if callable(send):
+            return await send(frame)
+        sent, _ = await self._send_frames_complete([frame])
+        return FrameDelivery.CONFIRMED if sent else FrameDelivery.NOT_SENT
+
+    def _block_unconfirmed_strength(self, channel: str) -> None:
+        if not self.output_coordinator.pending(channel).clear_required:
+            self.output_coordinator.require_clear(channel)
+        self._cancel_loops(channel, reset_pulse=False)
 
     async def _send_frames_complete(
         self, frames: list[dict]
