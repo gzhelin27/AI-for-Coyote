@@ -3738,29 +3738,31 @@ def make_app() -> FastAPI:
             }
         )
 
+    def _llm_origin(base_url: str) -> tuple[str, str, int] | None:
+        try:
+            url = httpx.URL(base_url)
+        except (ValueError, httpx.InvalidURL):
+            return None
+        if url.scheme not in ("http", "https") or not url.host or url.userinfo:
+            return None
+        return url.scheme, url.host, url.port or (443 if url.scheme == "https" else 80)
+
     def _patch_llm_text(text: str, api_key: str, base_url: str, model: str) -> str:
         """文本级更新 config.yaml 的 llm 小节（仅 2 空格缩进键），保留其余注释与内容。"""
+        fields = {"base_url": json.dumps(base_url), "model": json.dumps(model)}
+        if api_key:
+            fields.update(api_key=json.dumps(api_key), use_env_api_key="false")
         lines = text.splitlines()
-        out: list[str] = []
-        in_llm = False
-        for ln in lines:
-            if ln and not ln.startswith(" "):
-                in_llm = ln.startswith("llm:")
-                out.append(ln)
-                continue
-            if in_llm and ln.startswith("  ") and not ln.startswith("    "):
-                key = ln.lstrip().split(":", 1)[0]
-                if key == "api_key":
-                    out.append(f'  api_key: "{api_key}"')
-                    continue
-                if key == "base_url":
-                    out.append(f"  base_url: {base_url}")
-                    continue
-                if key == "model":
-                    out.append(f"  model: {model}")
-                    continue
-            out.append(ln)
-        return "\n".join(out) + "\n"
+        start = next((i for i, line in enumerate(lines) if re.match(r"^llm:\s*(?:#.*)?$", line)), None)
+        if start is None:
+            lines.extend(["llm:", *(f"  {key}: {value}" for key, value in fields.items())])
+        else:
+            end = next((i for i in range(start + 1, len(lines))
+                        if re.match(r"^[^\s#]", lines[i])), len(lines))
+            kept = [line for line in lines[start + 1:end]
+                    if not (re.match(r"^  \w+:", line) and line.strip().split(":", 1)[0] in fields)]
+            lines[start + 1:end] = [*(f"  {key}: {value}" for key, value in fields.items()), *kept]
+        return "\n".join(lines) + "\n"
 
     @app.post("/api/settings/llm")
     async def api_settings_llm_save(body: dict) -> JSONResponse:
@@ -3772,8 +3774,9 @@ def make_app() -> FastAPI:
         api_key = str(body.get("api_key") or "").strip()
         base_url = str(body.get("base_url") or "").strip()
         model = str(body.get("model") or "").strip()
-        if not base_url or not model:
-            return JSONResponse({"error": "地址与模型名不能为空"}, status_code=400)
+        origin = _llm_origin(base_url)
+        if origin is None or not model:
+            return JSONResponse({"error": "请填写有效的 HTTP(S) 地址与模型名"}, status_code=400)
         owner: _StoryRuntimeOwner | None = None
         planning: tuple[asyncio.Task, ...] = ()
         async with state.timeline_transition_lock:
@@ -3808,6 +3811,9 @@ def make_app() -> FastAPI:
                     raise _StoryConflict(
                         "story_runtime_busy", "story runtime is already active"
                     )
+                llm = cfg.setdefault("llm", {})
+                if not api_key and origin != _llm_origin(str(llm.get("base_url") or "")):
+                    return JSONResponse({"error": "更换服务来源时请填写该服务的 API Key"}, status_code=400)
                 state._invalidate_story_runtime_identity()
                 cfg_path = PROJECT_ROOT / "config" / "config.yaml"
                 example = PROJECT_ROOT / "config" / "config.example.yaml"
@@ -3824,11 +3830,9 @@ def make_app() -> FastAPI:
                     ),
                     encoding="utf-8",
                 )
-                # 同步内存并热加载（key 留空时回退环境变量 DGLAB_LLM_API_KEY）
-                llm = cfg.setdefault("llm", {})
-                llm["api_key"] = api_key or os.environ.get(
-                    "DGLAB_LLM_API_KEY", ""
-                )
+                if api_key:
+                    llm["api_key"] = api_key
+                    llm["use_env_api_key"] = False
                 llm["base_url"] = base_url
                 llm["model"] = model
                 old = state.llm
@@ -3854,13 +3858,17 @@ def make_app() -> FastAPI:
     @app.post("/api/settings/llm/test")
     async def api_settings_llm_test(body: dict) -> JSONResponse:
         """测试连接：用表单值发一条最小请求（不保存）。"""
-        api_key = str(body.get("api_key") or "").strip() or os.environ.get("DGLAB_LLM_API_KEY", "")
+        api_key = str(body.get("api_key") or "").strip()
         base = str(body.get("base_url") or "").strip()
         model = str(body.get("model") or "").strip()
-        if not api_key or not base or not model:
+        origin = _llm_origin(base)
+        llm = cfg.get("llm", {})
+        if not api_key and origin is not None and origin == _llm_origin(str(llm.get("base_url") or "")):
+            api_key = str(llm.get("api_key") or "")
+        if not api_key or origin is None or not model:
             return JSONResponse({"ok": False, "error": "请先填写 API Key、地址与模型名"})
         try:
-            async with httpx.AsyncClient(timeout=20) as client:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
                 r = await client.post(
                     f"{base.rstrip('/')}/chat/completions",
                     headers={"Authorization": f"Bearer {api_key}"},

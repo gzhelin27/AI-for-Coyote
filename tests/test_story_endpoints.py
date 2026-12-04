@@ -2508,6 +2508,27 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
+    async def test_llm_blank_key_is_only_reused_for_configured_origin(self):
+        llm = self.state.cfg["llm"]
+        llm.update(base_url="https://configured.invalid/v1", api_key="mock-environment-key")
+        with patch.object(main_module.httpx, "AsyncClient") as outgoing:
+            post = outgoing.return_value.__aenter__.return_value.post
+            post.return_value = type("OK", (), {"status_code": 200})()
+            for base in ("https://different.invalid/v1", "https://configured.invalid:8443/v1"):
+                body = {"base_url": base, "model": "fixture"}
+                tested = await self.client.post("/api/settings/llm/test", json=body)
+                self.assertFalse(tested.json()["ok"])
+                saved = await self.client.post("/api/settings/llm", json=body)
+                self.assertEqual(saved.status_code, 400)
+            post.assert_not_awaited()
+            same = await self.client.post("/api/settings/llm/test", json={
+                "base_url": "https://configured.invalid:443/v2", "model": "fixture",
+            })
+            self.assertTrue(same.json()["ok"])
+            self.assertEqual(post.await_args.kwargs["headers"]["Authorization"],
+                             "Bearer mock-environment-key")
+        self.assertEqual(llm["base_url"], "https://configured.invalid/v1")
+
     async def test_dlc_import_is_conflict_during_live_novel_without_writes(self):
         source_bytes = b"ABCD"
         imported = await self._import("story.txt", source_bytes, "utf-8")

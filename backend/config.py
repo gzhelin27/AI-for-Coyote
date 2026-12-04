@@ -178,7 +178,7 @@ def load_config(path: Path | None = None) -> Config:
 
     # 密钥优先级：环境变量 > 配置文件
     env_key = os.environ.get("DGLAB_LLM_API_KEY", "").strip()
-    if env_key:
+    if env_key and cfg["llm"].get("use_env_api_key", True):
         cfg["llm"]["api_key"] = env_key
 
     # 示例配置里的中文占位密钥一律按未配置处理（否则会作为 Authorization 头导致编码崩溃、无文字输出）
