@@ -18,9 +18,10 @@ import re
 import secrets
 import socket
 import sys
+import tempfile
 import urllib.parse
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import httpx
 import qrcode
@@ -208,6 +209,14 @@ def _path_is_redirect(path: Path) -> bool:
         return False
     return path.is_symlink() or bool(
         getattr(details, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT
+    )
+
+
+def _dlc_leaf_name(name: str) -> bool:
+    return bool(
+        name and name not in (".", "..") and name == name.rstrip(" .")
+        and not re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+        and not PureWindowsPath(name).is_reserved()
     )
 
 
@@ -3561,6 +3570,8 @@ def make_app() -> FastAPI:
         low = name.lower()
         if not (low.endswith(".zip") or low.endswith(".md")):
             return JSONResponse({"error": "只支持 .zip 或 .md 文件"}, status_code=400)
+        if low.endswith(".md") and not _dlc_leaf_name(name):
+            return JSONResponse({"error": "DLC 文件名无效"}, status_code=400)
         data = await file.read()
         if not data:
             return JSONResponse({"error": "文件为空"}, status_code=400)
@@ -3568,7 +3579,6 @@ def make_app() -> FastAPI:
             return JSONResponse({"error": "文件过大（上限 50MB）"}, status_code=400)
 
         pack_dir = PROJECT_ROOT / "content" / "pack"
-        pack_dir.mkdir(parents=True, exist_ok=True)
 
         groups: dict[str, dict[str, bytes]] = {}  # DLC 目录名 -> {文件名: 内容}
         if low.endswith(".zip"):
@@ -3610,17 +3620,44 @@ def make_app() -> FastAPI:
             grp = f"DLC导入-{m2.group(1)}-{m2.group(2)}" if m2 else (Path(name).stem or "DLC导入")
             groups[grp] = {name: data}
 
+        pending_files: list[tuple[Path, bytes]] = []
+        try:
+            if any(_path_is_redirect(path) for path in (pack_dir.parent, pack_dir)):
+                raise ValueError("DLC 目录不能是链接或重解析点")
+            pack_root = pack_dir.resolve()
+            if not pack_root.is_relative_to(PROJECT_ROOT.resolve()):
+                raise ValueError("DLC 目录超出项目范围")
+            for grp, mds in groups.items():
+                if not _dlc_leaf_name(grp):
+                    raise ValueError("DLC 分组名称无效")
+                dlc_dir = pack_dir / grp
+                if _path_is_redirect(dlc_dir):
+                    raise ValueError("DLC 分组不能是链接或重解析点")
+                for bn, content in mds.items():
+                    if not _dlc_leaf_name(bn):
+                        raise ValueError("DLC 文件名无效")
+                    target = dlc_dir / bn
+                    if (_path_is_redirect(target) or target.resolve().parent != pack_root / grp
+                            or (target.exists() and not target.is_file())):
+                        raise ValueError("DLC 文件目标无效")
+                    pending_files.append((target, content))
+        except (ValueError, OSError, RuntimeError) as exc:
+            return JSONResponse({"error": "无法验证 DLC 保存路径" if isinstance(exc, OSError)
+                                 else str(exc)}, status_code=400)
+
         async with state.timeline_transition_lock:
             state._invalidate_story_runtime_identity()
 
-        # 落盘
-        for grp, mds in groups.items():
-            if grp in (".", "..") or ".." in Path(grp).parts:
-                continue
-            dlc_dir = pack_dir / grp
-            dlc_dir.mkdir(parents=True, exist_ok=True)
-            for bn, content in mds.items():
-                (dlc_dir / bn).write_bytes(content)
+        for target, content in pending_files:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            staged = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+            staged_path = Path(staged.name)
+            try:
+                with staged:
+                    staged.write(content)
+                staged_path.replace(target)
+            finally:
+                staged_path.unlink(missing_ok=True)
 
         # 自动接通（每个 DLC 目录一组；角色已存在则接通其风格档并修正档位为中，
         # 新角色自动注册角色块；无法解析主题名时才按当前角色兜底）

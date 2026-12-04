@@ -2553,6 +2553,31 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state.novel_session.to_state().status.value, "running")
         self.assertFalse((runtime_root / "content").exists())
 
+    async def test_dlc_single_file_validates_names_and_preserves_external_files(self):
+        runtime_root = self.root / "runtime-dlc"
+        runtime_root.mkdir()
+        sentinel = runtime_root / "outside.md"
+        sentinel.write_bytes(b"original")
+        with patch.object(main_module, "PROJECT_ROOT", runtime_root):
+            for name in ("../outside.md", "C:outside.md", "NUL.md"):
+                result = await self.client.post("/api/dlc/import",
+                    files={"file": (name, b"synthetic", "text/markdown")})
+                self.assertEqual(result.status_code, 400, name)
+            self.assertFalse((runtime_root / "content").exists())
+            result = await self.client.post("/api/dlc/import",
+                files={"file": ("样例.md", b"synthetic", "text/markdown")})
+        self.assertEqual(result.status_code, 200, result.text)
+        target = runtime_root / "content" / "pack" / "样例" / "样例.md"
+        self.assertEqual(target.read_bytes(), b"synthetic")
+        target.unlink()
+        main_module.os.link(sentinel, target)
+        with patch.object(main_module, "PROJECT_ROOT", runtime_root):
+            result = await self.client.post("/api/dlc/import",
+                files={"file": ("样例.md", b"replacement", "text/markdown")})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(target.read_bytes(), b"replacement")
+        self.assertEqual(sentinel.read_bytes(), b"original")
+
     async def test_dlc_import_cancels_preparation_before_writing(self):
         client = BlockingStructuredClient()
         self._replace_planner_client(client)
