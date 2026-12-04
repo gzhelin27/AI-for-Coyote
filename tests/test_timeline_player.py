@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import unittest
 
 from backend.timeline.player import ReplayPlaybackError
@@ -84,6 +85,18 @@ class RecordedCyclePlayerTests(unittest.IsolatedAsyncioTestCase):
         await harness.player.wait()
 
         self.assertEqual(harness.sleeper.sleep_calls, [150, 150])
+
+    async def test_replay_reuses_effective_strength_across_continuation_cycles(self):
+        first = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=0)
+        first = replace(first, requested_strength=12, effective_strength=8)
+        second = replace(first, cycle_index=2, active_start_offset_ms=200)
+        harness = ReplayHarness([first, second])
+        self.addAsyncCleanup(harness.close)
+        await harness.player.start()
+        await harness.player.wait()
+        self.assertEqual([call[0]["value"] for call in harness.executor.execute_calls
+                          if call[0]["op"] == "hold_strength"], [8, 8])
+        self.assertFalse(harness.player.adjusted)
 
     async def test_current_safety_clamp_marks_adjusted(self):
         harness = ReplayHarness.from_strength(original=40, current_cap=30)

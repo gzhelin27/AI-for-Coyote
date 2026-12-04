@@ -330,7 +330,7 @@ class RecordedCyclePlayer:
             {
                 "op": "hold_strength",
                 "channel": record.channel,
-                "value": record.requested_strength,
+                "value": record.effective_strength,
             },
             {
                 "op": "pulse_cycle",
@@ -367,7 +367,7 @@ class RecordedCyclePlayer:
         expected_strength = {
             "op": "hold_strength",
             "channel": record.channel,
-            "requested_strength": record.requested_strength,
+            "requested_strength": record.effective_strength,
             "effective_strength": record.effective_strength,
         }
         expected_cycle = {
