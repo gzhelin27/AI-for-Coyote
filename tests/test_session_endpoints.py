@@ -73,6 +73,8 @@ def make_endpoint_state(harness):
     state.audio = FakeSensor()
     state.loop = harness.loop
     state.replay_store = harness.store
+    state.story_import_directory = harness.store.root / "stories"
+    state.story_source_max_bytes = 20 * 1024 * 1024
     state.timeline_session = harness.controller
     state.ws_clients = set()
     state.tasks = []
@@ -108,6 +110,7 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
         temporary = __import__("tempfile").TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.replay_root = Path(temporary.name)
+        self.enterContext(patch("backend.config.DEVICE_CHANNELS_FILE", self.replay_root / "device_channels.yaml"))
         self.harness = make_game_loop_for_test(
             self.replay_root, autopilot_interval=3600, gap_tenths=(5, 0, 0)
         )
@@ -138,6 +141,14 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def _automatic_turn(self):
         with patch("backend.game_loop.reload_character"):
             return await self.harness.loop._autopilot_turn()
+
+    async def _report_selected_slot(self, **delta):
+        relay = self.harness.relay
+        client_id = relay.first_client_id()
+        await self.state.on_relay_event("slots_patch", {
+            "client_id": client_id,
+            "slots": [{"slotId": relay.get_slot_id(client_id), **delta}],
+        })
 
     async def _start_physical_live(self, strength: int) -> None:
         self.harness.safety.dry_run = False
@@ -465,16 +476,9 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_overheat_reduces_active_runner_through_physical_game_loop_path(self):
         await self._start_physical_live(35)
         frames_before = len(self.harness.relay.sent_frames)
-        self.harness.relay.clients = {
-            "client-test": {
-                "props": {},
-                "slotState": {
-                    "channelA": {"comfortLimit": {"overheat": True}}
-                },
-            }
-        }
-
-        await self.state.on_relay_event("slots_patch", {})
+        await self._report_selected_slot(slotState={
+            "channelA": {"comfortLimit": {"overheat": True}},
+        })
 
         self.assertTrue(self.harness.safety.overheat["A"])
         self.assertEqual(self.harness.safety.current["A"], 20)
@@ -489,21 +493,9 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_infinite_app_cap_report_does_not_abort_endpoint_overheat_path(self):
         await self._start_physical_live(30)
-        self.harness.relay.clients = {
-            "client-test": {
-                "props": {},
-                "slotState": {
-                    "channelA": {
-                        "comfortLimit": {
-                            "overheat": True,
-                            "comfortMax": float("inf"),
-                        }
-                    }
-                },
-            }
-        }
-
-        await self.state.on_relay_event("slots_patch", {})
+        await self._report_selected_slot(slotState={
+            "channelA": {"comfortLimit": {"overheat": True, "comfortMax": float("inf")}},
+        })
 
         self.assertTrue(self.harness.safety.overheat["A"])
         self.assertIsNone(self.harness.safety.app_caps["A"])
@@ -526,14 +518,7 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
                 "A"
             )
             self.harness.safety.pulse_until["A"] = 0.0
-            self.harness.relay.clients = {
-                "client-test": {
-                    "props": {"intensityA": reported_strength},
-                    "slotState": {},
-                }
-            }
-
-            await self.state.on_relay_event("slots_patch", {})
+            await self._report_selected_slot(props={"intensityA": reported_strength})
             await self._complete_active_cycle("A")
             await self._complete_active_cycle("A")
 
@@ -567,13 +552,7 @@ class SessionEndpointTests(unittest.IsolatedAsyncioTestCase):
                 "A"
             )
             self.harness.safety.pulse_until["A"] = 0.0
-            self.harness.relay.clients = {
-                "client-test": {
-                    "props": {"intensityA": reported_strength},
-                    "slotState": {},
-                }
-            }
-            await self.state.on_relay_event("slots_patch", {})
+            await self._report_selected_slot(props={"intensityA": reported_strength})
             remaining = self.harness.clock.next_remaining_ms
             self.assertIsNotNone(remaining)
             self.harness.clock.advance(remaining)

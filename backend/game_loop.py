@@ -601,8 +601,15 @@ class GameLoop:
 
     def require_output_clear(self, channels=("A", "B")) -> None:
         """Synchronously stale normal owners and block output until clear."""
-        for channel in self._normalize_output_channels(channels):
+        normalized = self._normalize_output_channels(channels)
+        for channel in normalized:
             self.output_coordinator.require_clear(channel)
+        self._interrupt_relay_waits(normalized)
+
+    def _interrupt_relay_waits(self, channels) -> None:
+        interrupt = getattr(self.relay, "interrupt_pending_operations", None)
+        if callable(interrupt):
+            interrupt(tuple(CHANNEL[channel] for channel in channels))
 
     async def execute_timeline_actions(
         self,
@@ -628,6 +635,8 @@ class GameLoop:
             actions,
             intent=OutputIntentKind.TIMELINE_OR_REPLAY,
             owner_generations=owner_generations,
+            # Timeline owners schedule their own waveforms, including silent gaps.
+            waveform_managed_channels=tuple(sorted(required)),
         )
 
     async def set_autopilot(self, enabled: bool) -> None:
@@ -1227,6 +1236,18 @@ class GameLoop:
         applied = self.safety.set_user_cap(channel, requested_cap)
         if self.safety.cap_for(channel) < previous_effective_cap:
             self.output_coordinator.invalidate_queued_normal(channel)
+            active_intent, active_generations = self._execution_context
+            if (
+                self._action_lock.locked()
+                and active_intent < OutputIntentKind.SAFETY_REDUCE
+                and (active_generations is None or channel in active_generations)
+            ):
+                # The last confirmed strength may still be below the new cap
+                # while an unacknowledged increase is queued on the phone.
+                # Retire that work before waiting for its action lock. Since
+                # its physical result is uncertain, settle with a full clear
+                # instead of deriving a reduction from the old snapshot.
+                self.require_output_clear((channel,))
         self._sync_output_coordinator_channel(channel)
         confirmed_strength = self.output_coordinator.confirmed(channel).strength
         effective_cap = self.safety.cap_for(channel)
@@ -1270,11 +1291,17 @@ class GameLoop:
     async def set_channel_enabled(self, channel: str, enabled: bool) -> dict:
         """Commit enabled state only after any required clear is confirmed."""
         channel = self.safety.norm_channel(channel)
+        was_desired_enabled = self.safety.desired_enabled[channel]
         desired = self.safety.request_channel_enabled(channel, enabled)
         self._sync_output_coordinator_channel(channel)
         confirmed = self.output_coordinator.confirmed(channel)
         was_confirmed_enabled = confirmed.enabled
         pending = self.output_coordinator.pending(channel)
+        if was_desired_enabled and not desired:
+            # A real operator disable is a new intent even when video already
+            # has a pending clear; it must retire the old owner immediately.
+            self.output_coordinator.require_clear(channel)
+            pending = self.output_coordinator.pending(channel)
         if (
             not desired
             and not pending.clear_required
@@ -1290,6 +1317,8 @@ class GameLoop:
         controller = self.timeline_session
         restart = False
         pending = self.output_coordinator.pending(channel)
+        if not desired or pending.clear_required or pending.target_strength is not None:
+            self._interrupt_relay_waits((channel,))
         if controller is not None and (
             not desired
             or pending.clear_required
@@ -1378,6 +1407,14 @@ class GameLoop:
         finally:
             self._publish_coordinator_confirmed(channel)
 
+        if reconciliation.reduction_required:
+            logger.warning(
+                "Device feedback safety reduction: channel=%s reported=%s cap=%s "
+                "confirmed=%s overheat=%s",
+                channel, reported_strength, cap,
+                reconciliation.confirmed.strength, self.safety.overheat[channel],
+            )
+
         pending = self.output_coordinator.pending(channel)
         if (
             not reconciliation.reduction_required
@@ -1394,7 +1431,9 @@ class GameLoop:
             )
 
         try:
-            result = await self._reconcile_channel_safety_locked(channel)
+            result = await self._reconcile_channel_safety_locked(
+                channel, retry_existing_clear=True
+            )
         except DeviceOutputError as exc:
             result = self._safety_failure_result(channel, exc)
 
@@ -1440,7 +1479,9 @@ class GameLoop:
             raise failures[0]
         return results
 
-    async def _reconcile_channel_safety_locked(self, channel: str) -> dict:
+    async def _reconcile_channel_safety_locked(
+        self, channel: str, *, retry_existing_clear: bool = False
+    ) -> dict:
         coordinator = self.output_coordinator
         desired_enabled = self.safety.desired_enabled[channel]
         confirmed = coordinator.confirmed(channel)
@@ -1470,22 +1511,33 @@ class GameLoop:
 
         executed: list[dict] = []
         if pending.clear_required:
-            self._cancel_loops(channel, reset_pulse=False)
-            outcome = await self._run_coordinated_safety(
-                channel,
-                OutputIntentKind.CLEAR_OR_DISABLE,
-                lambda snapshot: self._transport_safety_clear(
-                    channel, snapshot, desired_enabled
-                ),
+            operation = lambda snapshot: self._transport_safety_clear(
+                channel, snapshot, desired_enabled
             )
-            self._require_safety_outcome(channel, "clear", outcome)
-            confirmed = coordinator.confirmed(channel)
-            self.safety.confirm_clear(channel)
-            self.safety.confirm_channel_enabled(channel, confirmed.enabled)
-            self.patterns[channel] = None
-            executed.append(
-                self._safety_success_result(channel, "clear", outcome)
-            )
+            outcome = None
+            if retry_existing_clear:
+                retry = await self._retry_coordinated_clear(channel, operation)
+                if retry.status == "superseded":
+                    return {"executed": executed, "dropped": []}
+                if retry.status == "not_pending":
+                    if coordinator.pending(channel).clear_required:
+                        return {"executed": executed, "dropped": []}
+                else:
+                    outcome = retry.outcome
+            else:
+                self._cancel_loops(channel, reset_pulse=False)
+                outcome = await self._run_coordinated_safety(
+                    channel, OutputIntentKind.CLEAR_OR_DISABLE, operation
+                )
+            if outcome is not None:
+                self._require_safety_outcome(channel, "clear", outcome)
+                confirmed = coordinator.confirmed(channel)
+                self.safety.confirm_clear(channel)
+                self.safety.confirm_channel_enabled(channel, confirmed.enabled)
+                self.patterns[channel] = None
+                executed.append(
+                    self._safety_success_result(channel, "clear", outcome)
+                )
 
         confirmed = coordinator.confirmed(channel)
         pending = coordinator.pending(channel)
@@ -1527,8 +1579,21 @@ class GameLoop:
 
     async def _run_coordinated_safety(self, channel, kind, operation):
         """Publish coordinator state before propagating transport cancellation."""
+        self._interrupt_relay_waits((channel,))
         try:
             return await self.output_coordinator.run(channel, kind, operation)
+        finally:
+            self._publish_coordinator_confirmed(channel)
+
+    async def _retry_coordinated_clear(self, channel, operation):
+        """Service a pending report clear only after its owner is rechecked."""
+        async def guarded(snapshot):
+            self._cancel_loops(channel, reset_pulse=False)
+            self._interrupt_relay_waits((channel,))
+            return await operation(snapshot)
+
+        try:
+            return await self.output_coordinator.retry_pending_clear(channel, guarded)
         finally:
             self._publish_coordinator_confirmed(channel)
 
@@ -1706,12 +1771,34 @@ class GameLoop:
             enabled=bool(self.safety.enabled.get(channel, True)),
         )
 
+    def _register_video_output(self, session):
+        # Registration is internal to VideoSession.start, not a JSON operation.
+        from .video.session import VideoSession
+        if type(session) is not VideoSession or session.output.loop is not self or session.closed:
+            raise ValueError("invalid video output owner")
+        previous = getattr(self, "_video_owner_session", None)
+        if previous is not None and previous is not session and (not previous.closed or previous._clear_required):
+            raise ValueError("previous video output has not completed cleanup")
+        self._video_owner_session = session
+        self._video_owner_token = object()
+        return self._video_owner_token
+
+    def _video_owner_allows(self, token, revision, actions, generations):
+        session = getattr(self, "_video_owner_session", None)
+        return (token is not None and token is getattr(self, "_video_owner_token", None)
+                and session is not None and revision == session._revision
+                and session._authorizes_output(actions, generations))
+
     async def execute_actions(
         self,
         actions: list,
         *,
         intent: OutputIntentKind = OutputIntentKind.MANUAL,
         owner_generations: Mapping[str, int] | None = None,
+        waveform_managed_channels: tuple[str, ...] = (),
+        video_remaining_ms=None,
+        _video_owner=None,
+        _clear_ownership=None,
     ) -> tuple[list, list]:
         """Validate and execute actions through the single output coordinator.
 
@@ -1721,6 +1808,20 @@ class GameLoop:
         """
         if not isinstance(intent, OutputIntentKind):
             raise ValueError("intent must be an OutputIntentKind")
+        if waveform_managed_channels and (
+            intent is not OutputIntentKind.TIMELINE_OR_REPLAY
+            or owner_generations is None
+            or not set(waveform_managed_channels).issubset(owner_generations)
+        ):
+            raise ValueError("managed waveform channels require timeline ownership")
+        if video_remaining_ms is not None and (not waveform_managed_channels or not callable(video_remaining_ms)):
+            raise ValueError("video deadline requires owned waveform execution")
+        if _video_owner is not None and (
+                _video_owner is not getattr(self, "_video_owner_token", None)
+                or intent is not OutputIntentKind.TIMELINE_OR_REPLAY
+                or not waveform_managed_channels or video_remaining_ms is None):
+            raise ValueError("invalid internal video authority")
+        video_revision = self._video_owner_session._revision if _video_owner is not None else None
         effective_intent = intent
         if (
             intent is OutputIntentKind.MANUAL
@@ -1741,12 +1842,26 @@ class GameLoop:
             }
         )
         async with self._action_lock:
+            if _video_owner is not None and not self._video_owner_allows(_video_owner, video_revision, actions, generations):
+                return [], [{"action": action, "reason": "retired video output authority"} for action in actions]
             previous = self._execution_context
+            previous_clear = getattr(self, '_clear_ownership_context', None)
+            self._clear_ownership_context = _clear_ownership
+            previous_video = getattr(self, "_video_execution_context", None)
+            self._video_execution_context = (_video_owner, video_revision, actions, generations) if _video_owner is not None else None
+            previous_managed = getattr(self, "_waveform_managed_channels", ())
+            previous_deadline = getattr(self, "_video_remaining_ms", None)
+            self._waveform_managed_channels = waveform_managed_channels
+            self._video_remaining_ms = video_remaining_ms
             self._execution_context = (effective_intent, generations)
             try:
                 return await self._execute_actions_locked(actions)
             finally:
+                self._clear_ownership_context = previous_clear
                 self._execution_context = previous
+                self._video_execution_context = previous_video
+                self._waveform_managed_channels = previous_managed
+                self._video_remaining_ms = previous_deadline
 
     async def _execute_actions_locked(self, actions: list) -> tuple[list, list]:
         """校验并执行动作列表，返回 (已执行说明列表, 被拒绝说明列表)。"""
@@ -1784,7 +1899,7 @@ class GameLoop:
                     strength_channel = None
                 if strength_channel in ("A", "B"):
                     activation_strength_channels.add(strength_channel)
-            if candidate.get("op") != "pulse_cycle":
+            if candidate.get("op") not in ("pulse_cycle", "pulse_video"):
                 continue
             wave_ok, _, wave_cmd = self.safety.validate(candidate)
             if wave_ok and wave_cmd and wave_cmd.get("channel") in ("A", "B"):
@@ -1813,7 +1928,19 @@ class GameLoop:
                     prerequisite_channel = None
                 if prerequisite_channel in activation_ready:
                     activation_ready[prerequisite_channel] = False
-            ok, reason, cmd = self.safety.validate(action)
+            video_context = getattr(self, "_video_execution_context", None)
+            if video_context is not None:
+                if not self._video_owner_allows(*video_context):
+                    dropped.append({"action": action, "reason": "retired video output authority"})
+                    continue
+                ok, reason, cmd = self.safety.validate(action, _video_hold_authority=self.safety._video_hold_authority)
+                if ok and cmd:
+                    cmd["_video_owner_check"] = lambda context=video_context: self._video_owner_allows(*context)
+            else:
+                ok, reason, cmd = self.safety.validate(action)
+            if (ok and cmd and action.get("op") in ("pulse_video", "hold_strength")
+                    and getattr(self, "_video_remaining_ms", None) is not None):
+                cmd["_video_remaining_ms"] = self._video_remaining_ms
             if (
                 not ok
                 and self.safety.estop_active
@@ -1882,6 +2009,7 @@ class GameLoop:
                 cmd["kind"] in ("hold", "add", "temp")
                 and channel in ("A", "B")
                 and channel not in explicit_cycle_channels
+                and channel not in getattr(self, "_waveform_managed_channels", ())
                 and channel not in self.loop_tasks
                 and not self.safety.pulse_active().get(channel)
             )
@@ -1895,6 +2023,7 @@ class GameLoop:
                 slot_id=slot_id,
                 ready=ready,
                 dry_run=dry_run,
+                _clear_ownership=getattr(self, '_clear_ownership_context', None),
             )
             if not transaction["complete"]:
                 dropped.append(
@@ -1950,6 +2079,7 @@ class GameLoop:
         slot_id: str | None,
         ready: bool,
         dry_run: bool,
+        _clear_ownership=None,
     ) -> dict:
         """Run one complete high-level action and expose only committed success."""
         if cmd["kind"] in ("clear", "stop"):
@@ -1966,6 +2096,7 @@ class GameLoop:
                 slot_id=slot_id,
                 ready=ready,
                 dry_run=dry_run,
+                _clear_ownership=_clear_ownership,
             )
 
         channel = cmd["channel"]
@@ -2005,6 +2136,23 @@ class GameLoop:
             ):
                 state["error"] = "stale output safety policy"
                 return TransportOutcome(sent=False, error=state["error"])
+            remaining = cmd.get("_video_remaining_ms")
+            owner_check = cmd.get("_video_owner_check")
+            if owner_check is not None and not owner_check():
+                state["error"] = "retired video output authority"
+                return TransportOutcome(sent=False, error=state["error"])
+            if remaining is not None:
+                # Recompute after the action/coordinator locks and any earlier
+                # queue ACK, immediately before building the physical frames.
+                remaining_ms = max(0, int(remaining()))
+                duration = (min(cmd["duration_ms"], remaining_ms) // 100 * 100
+                            if cmd["kind"] == "pulse_cycle" else remaining_ms)
+                if duration < (100 if cmd["kind"] == "pulse_cycle" else 1):
+                    state["error"] = "video block deadline elapsed"
+                    return TransportOutcome(sent=False, error=state["error"])
+                if cmd["kind"] == "pulse_cycle":
+                    cmd["duration_ms"] = duration
+                    cmd["frames"] = cmd["frames"][:duration // 100]
             helper_cmd = self._default_wave_command(channel) if helper_required else None
             if helper_required and helper_cmd is None:
                 state["error"] = "默认波形不可用"
@@ -2186,6 +2334,11 @@ class GameLoop:
             helper_task.cancel()
             state["retired_helper_task"] = helper_task
             state["retired_helper_event"] = helper_event
+        if self.output_coordinator.pending(channel).clear_required or self.safety.estop_active:
+            # A higher-priority clear is already waiting for this callback's
+            # channel lock. Do not hold it for another helper-cleanup ACK;
+            # release it so the safety transaction can zero both channels now.
+            return TransportOutcome(sent=False, error=state["error"])
         frames = self._channel_clear_frames(
             channel,
             self.relay.first_client_id(),
@@ -2260,10 +2413,12 @@ class GameLoop:
         slot_id: str | None,
         ready: bool,
         dry_run: bool,
+        _clear_ownership=None,
     ) -> dict:
         channel = cmd.get("channel")
         global_clear = cmd["kind"] == "stop" or channel is None
         target = None if global_clear else channel
+        self._interrupt_relay_waits(("A", "B") if global_clear else (channel,))
         self._cancel_loops(target, reset_pulse=False)
         state = {
             "complete": False,
@@ -2310,7 +2465,8 @@ class GameLoop:
                 )
 
             try:
-                outcome = await self.output_coordinator.run_global(intent, transport)
+                outcome = await self.output_coordinator.run_global(
+                    intent, transport, **({'ownership': _clear_ownership} if _clear_ownership is not None else {}))
             finally:
                 for name in ("A", "B"):
                     self._publish_coordinator_confirmed(name)
@@ -2352,7 +2508,8 @@ class GameLoop:
 
             try:
                 outcome = await self.output_coordinator.run(
-                    channel, intent, transport
+                    channel, intent, transport,
+                    **({'ownership': _clear_ownership} if _clear_ownership is not None else {})
                 )
             finally:
                 self._publish_coordinator_confirmed(channel)
@@ -2485,6 +2642,14 @@ class GameLoop:
         """Attempt every frame so safety cleanup is not truncated by one error."""
         if not frames:
             return False, "no transport frames"
+        batch = getattr(self.relay, "send_clear_frames", None)
+        if callable(batch) and frames[0].get("data", {}).get("m") == "device.op.clear":
+            try:
+                results = await batch(frames)
+                sent = all(results) and len(results) == len(frames)
+                return sent, None if sent else "APP clear was not confirmed"
+            except Exception as exc:
+                return False, str(exc) or type(exc).__name__
         sent = True
         errors: list[str] = []
         for frame in frames:
@@ -2578,14 +2743,49 @@ class GameLoop:
             "sent": sent,
         }
 
-    async def clear_output(self, channel=None) -> tuple[list, list]:
+    async def replace_timeline_waveform(self, channel: str) -> None:
+        """Discard the old queue without resetting confirmed intensity.
+
+        This is normal timeline work: pending safety clears/reductions outrank
+        it, and a failed queue acknowledgement must abort the transition.
+        """
+        async def transport(confirmed):
+            if confirmed.strength is None or self.safety.estop_active:
+                return TransportOutcome(sent=False, error="output state is unconfirmed")
+            if not self.safety.dry_run:
+                client_id = self.relay.first_client_id()
+                slot_id = self.relay.get_slot_id()
+                if not client_id or not slot_id:
+                    return TransportOutcome(sent=False, error="device disconnected")
+                sent = await self.relay.send_frame(
+                    self.ops.clear(client_id, slot_id, CHANNEL[channel])
+                )
+                if not sent:
+                    return TransportOutcome(sent=False, error="waveform clear was not confirmed")
+            return TransportOutcome(
+                sent=True, simulated=self.safety.dry_run,
+                effective={"waveform": None, "waveform_mode": None},
+            )
+
+        try:
+            outcome = await self.output_coordinator.run(
+                channel, OutputIntentKind.TIMELINE_OR_REPLAY, transport
+            )
+        finally:
+            self._publish_coordinator_confirmed(channel)
+        if not outcome.sent:
+            raise RuntimeError(outcome.error or "waveform clear was not confirmed")
+
+    async def clear_output(self, channel=None, *, _clear_ownership=None) -> tuple[list, list]:
         """物理清除输出，不触发或改变急停状态。"""
         action = (
             {"op": "stop"}
             if channel is None
             else {"op": "clear", "channel": channel}
         )
-        return await self.execute_actions([action])
+        if _clear_ownership is None:
+            return await self.execute_actions([action])
+        return await self.execute_actions([action], _clear_ownership=_clear_ownership)
 
     def _effective_result(self, action: dict, cmd: dict) -> dict:
         """返回适合时间线记账的生效值；设备原始帧不得泄漏到结果。"""
@@ -2657,7 +2857,7 @@ class GameLoop:
             frames.append(
                 self.ops.pulse(
                     client_id, slot_id, ch, cmd["frames"],
-                    cmd["duration_ms"], immediate=True,
+                    cmd["duration_ms"], immediate=cmd.get("immediate", True),
                 )
             )
         elif kind == "clear":
@@ -2986,6 +3186,9 @@ class GameLoop:
             self.safety.pulse_until[ch_name] = 0.0
 
     async def _send_all(self, frames: list[dict]) -> list[bool]:
+        batch = getattr(self.relay, "send_clear_frames", None)
+        if frames and callable(batch) and frames[0].get("data", {}).get("m") == "device.op.clear":
+            return await batch(frames)
         return [await self.relay.send_frame(f) for f in frames]
 
     @staticmethod

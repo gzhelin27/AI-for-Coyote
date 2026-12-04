@@ -63,7 +63,7 @@ def offline_analysis_key(story: ImportedStory, dlc_version: str) -> AnalysisKey:
     return AnalysisKey(
         source_hash=story.source_sha256,
         model=OFFLINE_PRODUCER,
-        prompt_version=OFFLINE_ANALYSIS_VERSION,
+        prompt_version=("presentation-pages-v1" if story.presentation_page_ends else OFFLINE_ANALYSIS_VERSION),
         dlc_version=_required_identity(dlc_version, "DLC version"),
     )
 

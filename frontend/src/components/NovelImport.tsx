@@ -24,7 +24,7 @@ export default function NovelImport() {
     setImporting(true);
     setNotice("");
     try {
-      await api.storyImport(file, encoding);
+      await api.storyImport(file, file.name.toLowerCase().endsWith(".pptx") ? "auto" : encoding);
       try {
         await refreshAppState();
         setNotice("原文已导入，本地分析状态已刷新。");
@@ -43,14 +43,14 @@ export default function NovelImport() {
   return (
     <section className="mt-3 rounded-[14px] border border-line bg-panel p-3" aria-label="小说导入">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[13px] font-semibold text-text">忠实小说模式</h2>
+        <h2 className="text-[13px] font-semibold text-text">本地阅读模式</h2>
         {analysis && <StatusBadge status={analysis.status} />}
       </div>
-      <p className="mt-1 text-[11px] leading-relaxed text-faint">仅本地 TXT / MD / DOCX；聊天不会改变原文剧情。</p>
+      <p className="mt-1 text-[11px] leading-relaxed text-faint">本地 TXT / MD / DOCX / PPTX；PPTX 完整页面可本地预览；语义分析仅使用每页文字。</p>
       <input
         ref={inputRef}
         type="file"
-        accept=".txt,.md,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept=".txt,.md,.docx,.pptx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         className="mt-2 block w-full text-[11px] text-muted file:mr-2 file:rounded-md file:border-0 file:bg-ink3 file:px-2 file:py-1 file:text-[11px] file:text-text"
       />
       <label className="mt-2 block text-[11px] text-muted">
@@ -74,12 +74,13 @@ export default function NovelImport() {
       {source && (
         <div className="mt-2 border-t border-line pt-2 text-[11px] leading-relaxed text-muted">
           <div className="truncate text-text">{source.filename}</div>
+          <div>{source.content_type === "presentation" ? `${source.page_count} 页 · 支持完整页面预览` : ""}</div>
           <div>原文标识：{source.hash_prefix} · {source.encoding}</div>
         </div>
       )}
       {analysis && <div className="mt-2 text-[10px] leading-relaxed text-faint">{analysisStatusGuidance(analysis.status)}<br />分析版本：{analysis.analysis_version}<br />DLC：{analysis.dlc_version}</div>}
-      {analysis?.status === "missing" && <MissingAnalysis hashPrefix={analysis.hash_prefix} encoding={source?.encoding ?? encoding} />}
-      {analysis?.status === "invalid" && <InvalidAnalysis hashPrefix={analysis.hash_prefix} />}
+      {analysis?.status === "missing" && source?.content_type !== "presentation" && <MissingAnalysis hashPrefix={analysis.hash_prefix} encoding={source?.encoding ?? encoding} />}
+      {analysis?.status === "invalid" && source?.content_type !== "presentation" && <InvalidAnalysis hashPrefix={analysis.hash_prefix} />}
       {notice && <p className="mt-2 text-[11px] leading-relaxed text-warn">{notice}</p>}
     </section>
   );

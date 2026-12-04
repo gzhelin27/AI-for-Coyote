@@ -1,14 +1,19 @@
 import type {
+  StoryPreparationState,
+  StoryStartRequest,
+  StoryState,
   BackendFullState,
   BackendReplaySummary,
   BackendRunnerState,
   BackendSessionState,
   ChannelCycleState,
   ChatResult,
+  StoryReaderResponse,
   FullState,
   ManualResult,
   NetworkInfo,
   NovelSessionState,
+  OutputChannel,
   ReaderTextSlice,
   ReplayHistoryItem,
   StoryAnalysisDetail,
@@ -19,19 +24,44 @@ import type {
 } from "./types";
 
 const STORY_ERROR_MESSAGES = {
+  adjustments_identity_changed: "本地调整对应的原文或段落映射已变化，未套用旧值；请加载当前书籍的 CSV",
+  adjustments_invalid: "本地 CSV 校验失败：请保留书籍与段落编号，每段一行，A/B 填写 0–200 的整数",
+  adjustments_storage_failed: "无法读写本地调整文件，请关闭 Excel 后重试并检查文件位置",
+  adjustments_too_large: "本地调整文件超过 16 MB 限制",
+  preparation_incomplete: "全书缓存尚不完整，请继续准备",
+  preparation_cache_changed: "准备缓存已变化，请重新准备",
+  preparation_conditions_changed: "准备条件已变化，请结束当前会话后重新准备",
+  preparation_start_stale: "准备条件已变化，请重新点击开始阅读",
+  preparation_storage_failed: "准备缓存保存失败，请检查存储后继续准备",
+  preparation_budget_exhausted: "本次准备已达到请求或时间预算，可继续准备",
+  preparation_retry_later: "模型服务要求稍后重试，可继续准备",
+  preparation_scene_too_large: "单个阅读单元过大，无法完成准备",
+  preparation_cancelled: "准备已取消，可继续准备",
+  preparation_model_transient: "模型服务暂时不可用，可继续准备",
+  preparation_model_authentication: "模型认证失败，请检查配置后继续准备",
+  preparation_model_request_too_large: "模型请求过大，无法完成准备",
+  preparation_model_output_truncated: "模型输出被截断，可继续准备",
+  preparation_model_refused: "模型未能完成请求，可继续准备",
+  preparation_model_invalid_response: "模型响应未通过验证，可继续准备",
   analysis_missing: "尚未导入匹配的离线分析",
   analysis_invalid: "离线分析无效，请重新生成并导入",
   reader_range_invalid: "无法读取当前正文片段",
   story_not_found: "当前小说不可用，请重新导入",
   story_reader_missing: "当前小说不可用，请重新导入",
   chapter_plan_failed: "章节规划未完成，无法启动阅读",
+  chapter_plan_safety_rejected: "章节输出被安全设置拦截，请检查通道开关、急停和强度上限。DryRun 无需连接设备。",
   story_runtime_busy: "小说会话正在处理中",
   story_planning_active: "小说会话正在处理中",
   story_state_changed: "小说状态已变化，请重新选择章节",
   story_planning_cancelled: "章节规划已取消，请重试",
+  story_next_stale: "小说状态已变化，请重新选择章节",
+  story_at_first_page: "已经是第一页",
+  story_previous_unavailable: "仅 PPTX 阅读支持上一页",
   story_import_invalid: "小说原文无效，请确认格式和编码",
   story_import_failed: "小说导入未完成，请稍后重试",
   story_output_failed: "设备输出未确认，小说会话未继续",
+  story_at_final_unit: "已经是本章最后一段，请结束并保存",
+  story_at_book_end: "已到小说末尾，请结束并保存",
   story_transition_invalid: "小说会话当前无法切换",
   story_transition_failed: "小说会话当前无法切换",
 } as const;
@@ -147,9 +177,20 @@ export function mapTimelineState(
   };
 }
 
+export function normalizeStoryState(story: StoryState): StoryState {
+  if (story.preparation) return story;
+  return { ...story, preparation: {
+    task_id: null, source_id: story.selected_source?.source_id ?? null,
+    generation: 0, start_revision: 0, status: "missing",
+    total_chapters: story.chapters.length, completed_chapters: 0,
+    total_units: story.chapters.reduce((sum, chapter) => sum + chapter.scene_count, 0), saved_units: 0,
+    current_chapter_index: null, batch_start: null, batch_end: null, phase: "idle", attempt: 0, error_code: null,
+  } };
+}
+
 export function mapFullState(raw: BackendFullState): FullState {
   const { session, runners, ...state } = raw;
-  return { ...state, timeline: mapTimelineState(session, runners) };
+  return { ...state, story: normalizeStoryState(state.story), timeline: mapTimelineState(session, runners) };
 }
 
 function mapReplaySummary(raw: BackendReplaySummary): ReplayHistoryItem {
@@ -226,18 +267,30 @@ export const api = {
     j<{ source: StorySourceSummary; analysis: StoryAnalysisDetail; chapters: StoryChapterSummary[] }>(
       `/api/story/${encodeURIComponent(sourceId)}/chapters`,
     ),
-  storyPlay: (sourceId: string, chapterId: string, speed: "slow" | "standard" | "fast") =>
+  storyPreparation: (sourceId: string) =>
+    j<StoryPreparationState>(`/api/story/${encodeURIComponent(sourceId)}/preparation`),
+  storyLoadAdjustments: (sourceId: string, file: File) => {
+    const body = new FormData(); body.append("file", file);
+    return j<{ loaded_units: number }>(`/api/story/${encodeURIComponent(sourceId)}/adjustments/load`, { method: "POST", body });
+  },
+  storyPrepare: (sourceId: string, operationId: string) =>
+    j<StoryPreparationState>(`/api/story/${encodeURIComponent(sourceId)}/preparation`, json({ operation_id: operationId })),
+  storyCancelPreparation: (sourceId: string, taskId: string) =>
+    j<StoryPreparationState>(`/api/story/${encodeURIComponent(sourceId)}/preparation/cancel`, json({ task_id: taskId })),
+  storyPlay: (sourceId: string, chapterId: string, speed: "standard", start: StoryStartRequest) =>
     j<NovelSessionState>(
       `/api/story/${encodeURIComponent(sourceId)}/chapters/${encodeURIComponent(chapterId)}/play`,
-      json({ speed }),
+      json({ speed, ...start }),
     ),
   storyReader: () =>
-    j<{ source: StorySourceSummary; analysis: StoryAnalysisDetail; session: NovelSessionState }>(
-      "/api/story/reader",
-    ),
+    j<StoryReaderResponse>("/api/story/reader"),
   storyReaderText: (start: number, end: number) =>
     j<ReaderTextSlice>(`/api/story/reader/text?start=${start}&end=${end}`),
+  storyPrevious: () => j<NovelSessionState>("/api/story/previous", { method: "POST" }),
+  storyNext: () => j<NovelSessionState>("/api/story/next", json({})),
   storyPause: () => j<NovelSessionState>("/api/story/pause", json({})),
+  storyOutputMultiplier: (sessionId: string, channel: OutputChannel, percent: number) => j<NovelSessionState>(
+    `/api/story/sessions/${encodeURIComponent(sessionId)}/output-multiplier`, json({ channel, output_percent: percent })),
   storyResume: (from: "current" | "chapter_start" | "beginning") =>
     j<NovelSessionState>("/api/story/resume", json({ from })),
   storyFinish: () => j<StoryFinishResult>("/api/story/finish", json({})),

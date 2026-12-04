@@ -4,11 +4,214 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from backend.timeline.models import SessionStatus
+from backend.timeline.models import (
+    ChannelDirective,
+    CycleGapPolicy,
+    DirectiveMode,
+    PlotEvent,
+    SessionStatus,
+)
+from backend.timeline.session import PlannedSessionArchive
 from tests.timeline_fakes import SessionHarness, make_replay_bundle
 
 
 class SessionControllerTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _manual_events() -> tuple[PlotEvent, PlotEvent]:
+        return (
+            PlotEvent(
+                event_id="manual-event-0",
+                scene_id="manual-scene-0",
+                offset_ms=0,
+                channels={
+                    "A": ChannelDirective(
+                        channel="A",
+                        mode=DirectiveMode.SET,
+                        pattern="呼吸",
+                        base_strength=20,
+                        resolved_strength=20,
+                    ),
+                    "B": ChannelDirective(channel="B", mode=DirectiveMode.STOP),
+                },
+            ),
+            PlotEvent(
+                event_id="manual-event-1",
+                scene_id="manual-scene-1",
+                offset_ms=1_000,
+                channels={
+                    "A": ChannelDirective(channel="A", mode=DirectiveMode.STOP),
+                    "B": ChannelDirective(
+                        channel="B",
+                        mode=DirectiveMode.SET,
+                        pattern="呼吸",
+                        base_strength=10,
+                        resolved_strength=10,
+                    ),
+                },
+            ),
+        )
+
+    @staticmethod
+    def _manual_archive() -> PlannedSessionArchive:
+        return PlannedSessionArchive(
+            scenes={}, source=b"manual fixture", source_extension="txt", metadata={}
+        )
+
+    async def _start_manual(self, controller: SessionHarness):
+        return await controller.start_manual_planned(
+            plot_events=self._manual_events(),
+            chapter_duration_ms=2_000,
+            seed=71,
+            cycle_gap_policy=CycleGapPolicy(),
+            archive=self._manual_archive(),
+        )
+
+    async def test_manual_planned_start_activates_first_event_without_scheduler_or_clock_advance(self):
+        controller = SessionHarness.create(seed=71)
+        self.addAsyncCleanup(controller.close)
+
+        started = await self._start_manual(controller)
+        controller.clock.advance(60_000)
+        await asyncio.sleep(0)
+
+        self.assertEqual(started.status, SessionStatus.RUNNING)
+        self.assertEqual(started.cursor, 0)
+        self.assertEqual(started.current_event_id, "manual-event-0")
+        self.assertIn("A", controller.runners)
+        self.assertNotIn("B", controller.runners)
+        self.assertIsNone(controller._planned_task)
+        state = controller.to_state()
+        self.assertEqual(state.cursor, 0)
+        self.assertEqual(state.current_event_id, "manual-event-0")
+
+    async def test_manual_planned_advance_switches_the_authoritative_event_once(self):
+        controller = SessionHarness.create(seed=72)
+        self.addAsyncCleanup(controller.close)
+        await self._start_manual(controller)
+
+        advanced = await controller.advance_manual_planned()
+
+        self.assertEqual(advanced.cursor, 1)
+        self.assertEqual(advanced.current_event_id, "manual-event-1")
+        self.assertNotIn("A", controller.runners)
+        self.assertIn("B", controller.runners)
+        self.assertEqual(controller.clear_calls, ["B", "A"])
+
+    async def test_manual_planned_advance_failure_keeps_prior_cursor_and_pauses_with_clear_output(self):
+        controller = SessionHarness.create(seed=73)
+        self.addAsyncCleanup(controller.close)
+        await self._start_manual(controller)
+        install_runner = controller.controller._install_runner
+
+        def install_failing_runner(channel):
+            runner = install_runner(channel)
+
+            async def reject_submission(_directive):
+                raise RuntimeError("injected manual submission failure")
+
+            runner.submit = reject_submission
+            return runner
+
+        controller.controller._install_runner = install_failing_runner
+
+        with self.assertRaisesRegex(RuntimeError, "injected manual submission failure"):
+            await controller.advance_manual_planned()
+
+        state = controller.to_state()
+        self.assertEqual(state.status, SessionStatus.PAUSED)
+        self.assertEqual(state.cursor, 0)
+        self.assertEqual(state.current_event_id, "manual-event-0")
+        self.assertEqual(controller.clear_calls[-1:], [None])
+
+    async def test_manual_planned_advance_clear_failure_keeps_prior_cursor_and_pauses_with_clear_output(self):
+        controller = SessionHarness.create(seed=731)
+        self.addAsyncCleanup(controller.close)
+        await self._start_manual(controller)
+        controller.game_loop.clear_failures_remaining = 1
+
+        with self.assertRaisesRegex(RuntimeError, "injected clear failure"):
+            await controller.advance_manual_planned()
+
+        state = controller.to_state()
+        self.assertEqual(state.status, SessionStatus.PAUSED)
+        self.assertEqual(state.cursor, 0)
+        self.assertEqual(state.current_event_id, "manual-event-0")
+        self.assertEqual(controller.clear_calls[-1:], [None])
+
+    async def test_manual_planned_resume_restores_the_current_event_without_scheduler(self):
+        controller = SessionHarness.create(seed=732)
+        self.addAsyncCleanup(controller.close)
+        await self._start_manual(controller)
+        await controller.pause()
+
+        resumed = await controller.resume_planned(0)
+        controller.clock.advance(60_000)
+        await asyncio.sleep(0)
+
+        self.assertEqual(resumed.status, SessionStatus.RUNNING)
+        self.assertEqual(resumed.cursor, 0)
+        self.assertEqual(resumed.current_event_id, "manual-event-0")
+        self.assertIn("A", controller.runners)
+        self.assertIsNone(controller._planned_task)
+        self.assertEqual(controller.to_state().current_event_id, "manual-event-0")
+
+    async def test_manual_planned_advance_rejects_terminal_or_non_running_modes_without_mutation(self):
+        controller = SessionHarness.create(seed=74)
+        self.addAsyncCleanup(controller.close)
+        with self.assertRaisesRegex(RuntimeError, "manual planned session is not running"):
+            await controller.advance_manual_planned()
+        self.assertEqual(controller.to_state().status, SessionStatus.IDLE)
+
+        autopilot = SessionHarness.create(seed=741)
+        self.addAsyncCleanup(autopilot.close)
+        await autopilot.start_live()
+        live = autopilot.to_state()
+        with self.assertRaisesRegex(RuntimeError, "manual planned session is not running"):
+            await autopilot.advance_manual_planned()
+        self.assertEqual(autopilot.to_state(), live)
+
+        replay = SessionHarness.create(seed=742)
+        self.addAsyncCleanup(replay.close)
+        bundle = make_replay_bundle([20], "completed")
+        replay.store.save(bundle.manifest, bundle.timeline)
+        await replay.start_replay(bundle.manifest.replay_id)
+        replaying = replay.to_state()
+        with self.assertRaisesRegex(RuntimeError, "manual planned session is not running"):
+            await replay.advance_manual_planned()
+        self.assertEqual(replay.to_state(), replaying)
+
+        await self._start_manual(controller)
+        await controller.advance_manual_planned()
+        terminal = controller.to_state()
+        with self.assertRaisesRegex(RuntimeError, "manual planned session is at the final event"):
+            await controller.advance_manual_planned()
+        self.assertEqual(controller.to_state(), terminal)
+
+        await controller.pause()
+        paused = controller.to_state()
+        with self.assertRaisesRegex(RuntimeError, "manual planned session is not running"):
+            await controller.advance_manual_planned()
+        self.assertEqual(controller.to_state(), paused)
+
+    async def test_manual_planned_concurrent_advance_serializes_to_one_successful_transition(self):
+        controller = SessionHarness.create(seed=75)
+        self.addAsyncCleanup(controller.close)
+        await self._start_manual(controller)
+
+        first, second = await asyncio.gather(
+            controller.advance_manual_planned(),
+            controller.advance_manual_planned(),
+            return_exceptions=True,
+        )
+
+        successes = [value for value in (first, second) if not isinstance(value, BaseException)]
+        failures = [value for value in (first, second) if isinstance(value, BaseException)]
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(successes[0].current_event_id, "manual-event-1")
+        self.assertEqual(len(failures), 1)
+        self.assertIsInstance(failures[0], RuntimeError)
+        self.assertEqual(controller.to_state().cursor, 1)
+
     async def _install_slow_cancel_watcher(self, controller, channel):
         original = controller._runner_watchers.pop(channel)
         original.cancel()

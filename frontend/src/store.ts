@@ -1,3 +1,4 @@
+import { normalizeStoryState } from "./api";
 import { create } from "zustand";
 import type { FullState } from "./types";
 
@@ -17,7 +18,7 @@ export const useApp = create<AppStore>((set) => ({
   focusCh: "A",
   linkOn: false,
   lastPreset: { A: null, B: null },
-  setState: (s) => set({ state: s }),
+  setState: (s) => set({ state: { ...s, story: normalizeStoryState(s.story) } }),
   setFocus: (ch) => set({ focusCh: ch }),
   toggleLink: () => set((st) => ({ linkOn: !st.linkOn })),
   setLastPreset: (ch, name) =>
@@ -26,14 +27,23 @@ export const useApp = create<AppStore>((set) => ({
 
 // ---------- 聊天记录 ----------
 export interface ChatMsg {
-  role: "user" | "ai" | "sys";
+  id?: string;
+  role: "user" | "ai" | "sys" | "novel";
   text: string;
   actions?: string;
+  kind?: "novel" | "novel-divider" | "novel-history" | "novel-history-divider";
+  novelOutput?: NovelChannelDisplay;
+}
+
+export interface NovelChannelDisplay {
+  A: { pattern: string; strength: number };
+  B: { pattern: string; strength: number };
 }
 interface ChatStore {
   messages: ChatMsg[];
   busy: boolean;
   push: (m: ChatMsg) => void;
+  replace: (messages: ChatMsg[]) => void;
   setBusy: (b: boolean) => void;
   clear: () => void;
 }
@@ -41,6 +51,23 @@ export const useChat = create<ChatStore>((set) => ({
   messages: [],
   busy: false,
   push: (m) => set((st) => ({ messages: [...st.messages, m] })),
+  replace: (messages) => set((st) => {
+    const unchanged = st.messages.length === messages.length
+      && st.messages.every((message, index) => {
+        const next = messages[index];
+        return message === next
+          || (message.id === next.id
+            && message.role === next.role
+            && message.text === next.text
+            && message.actions === next.actions
+            && message.kind === next.kind
+            && message.novelOutput?.A.pattern === next.novelOutput?.A.pattern
+            && message.novelOutput?.A.strength === next.novelOutput?.A.strength
+            && message.novelOutput?.B.pattern === next.novelOutput?.B.pattern
+            && message.novelOutput?.B.strength === next.novelOutput?.B.strength);
+      });
+    return unchanged ? st : { messages };
+  }),
   setBusy: (b) => set({ busy: b }),
   clear: () => set({ messages: [] }),
 }));

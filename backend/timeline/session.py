@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from backend.output_multiplier import DEFAULT_OUTPUT_PERCENT, validate_output_channel, validate_output_percent
+
 from .cycle_runner import ChannelCycleRunner, CycleDirective, RunnerPhase
 from .models import (
     SCHEMA_VERSION,
@@ -214,6 +216,7 @@ class SessionController:
         self._plot_events: list[PlotEvent] = []
         self._cycle_records: dict[tuple[str, int], CycleRecord] = {}
         self._retained: dict[str, CycleDirective] = {}
+        self.output_percent = dict.fromkeys(_CHANNELS, DEFAULT_OUTPUT_PERCENT)
         self._event_cursor = 0
         self._current_event_id: str | None = None
         self._created_at = ""
@@ -226,6 +229,7 @@ class SessionController:
         self._planned_events: tuple[PlotEvent, ...] = ()
         self._planned_duration_ms = 0
         self._planned_task: asyncio.Task[None] | None = None
+        self._planned_manual = False
         self._archive: PlannedSessionArchive | None = None
         self._planned_resume_directives: dict[str, ChannelDirective] = {}
         self._prepared_finish: PreparedSessionFinish | None = None
@@ -370,7 +374,53 @@ class SessionController:
     ) -> SessionState:
         """Start a prevalidated chapter without a second player or output owner."""
 
+        return await self._start_planned(
+            plot_events=plot_events,
+            chapter_duration_ms=chapter_duration_ms,
+            seed=seed,
+            cycle_gap_policy=cycle_gap_policy,
+            archive=archive,
+            manual=False,
+        )
+
+    async def start_manual_planned(
+        self,
+        *,
+        plot_events: Sequence[PlotEvent],
+        chapter_duration_ms: int,
+        seed: int,
+        cycle_gap_policy: CycleGapPolicy,
+        archive: PlannedSessionArchive,
+        output_percent: Mapping[str, int] | None = None,
+    ) -> SessionState:
+        """Start one validated novel event that advances only on operator input."""
+
+        return await self._start_planned(
+            plot_events=plot_events,
+            chapter_duration_ms=chapter_duration_ms,
+            seed=seed,
+            cycle_gap_policy=cycle_gap_policy,
+            archive=archive,
+            manual=True,
+            output_percent=output_percent,
+        )
+
+    async def _start_planned(
+        self,
+        *,
+        plot_events: Sequence[PlotEvent],
+        chapter_duration_ms: int,
+        seed: int,
+        cycle_gap_policy: CycleGapPolicy,
+        archive: PlannedSessionArchive,
+        manual: bool,
+        output_percent: Mapping[str, int] | None = None,
+    ) -> SessionState:
+        """Initialize common planned-session state before scheduled or manual dispatch."""
+
         events = tuple(plot_events)
+        output_percent = {channel: validate_output_percent(output_percent[channel])
+                          if output_percent is not None else DEFAULT_OUTPUT_PERCENT for channel in _CHANNELS}
         if not events or not all(isinstance(event, PlotEvent) for event in events):
             raise ValueError("planned session requires PlotEvent values")
         if tuple(event.offset_ms for event in events)[0] != 0 or any(
@@ -415,6 +465,7 @@ class SessionController:
 
             self._set_status(SessionStatus.RUNNING)
             self._mode = "novel"
+            self.output_percent = output_percent
             self._manifest_metadata = metadata
             self.seed = seed
             self.policy = cycle_gap_policy
@@ -436,10 +487,18 @@ class SessionController:
             self._runners = {}
             self._planned_events = events
             self._planned_duration_ms = chapter_duration_ms
+            self._planned_manual = manual
             self._archive = archive
             self._planned_resume_directives = {}
-            self._start_planned_task_locked(0)
-            return self.to_state()
+            if not manual:
+                self._start_planned_task_locked(0)
+                return self.to_state()
+
+        return await self._dispatch_manual_planned_event(
+            cursor=0,
+            prior_cursor=0,
+            prior_event_id=None,
+        )
 
     async def process_live_turn(
         self,
@@ -541,17 +600,156 @@ class SessionController:
                     raise
             return True
 
+    async def advance_manual_planned(self) -> SessionState:
+        """Atomically activate the next validated novel event on explicit request."""
+
+        async with self._turn_lock:
+            async with self._lock:
+                if (
+                    self._status is not SessionStatus.RUNNING
+                    or self._mode != "novel"
+                    or not self._planned_manual
+                ):
+                    raise RuntimeError("manual planned session is not running")
+                next_cursor = self._event_cursor + 1
+                if next_cursor >= len(self._planned_events):
+                    raise RuntimeError("manual planned session is at the final event")
+                prior_cursor = self._event_cursor
+                prior_event_id = self._current_event_id
+
+            return await self._dispatch_manual_planned_event_locked(
+                cursor=next_cursor,
+                prior_cursor=prior_cursor,
+                prior_event_id=prior_event_id,
+            )
+
+    async def set_output_multiplier(self, channel: str, percent: int, *, session_id: str | None = None) -> None:
+        channel = validate_output_channel(channel)
+        percent = validate_output_percent(percent)
+        async with self._turn_lock:
+            async with self._lock:
+                if (self._mode != "novel" or not self._planned_manual
+                    or self._status not in (SessionStatus.RUNNING, SessionStatus.PAUSED)
+                    or (session_id is not None and session_id != self._session_id)):
+                    raise RuntimeError("小说阅读会话已改变")
+                self.output_percent[channel] = percent
+                runner = self._runners.get(channel) if self._status is SessionStatus.RUNNING else None
+            if runner is None:
+                return
+            try:
+                await runner.set_output_multiplier(percent)
+            except Exception as failure:
+                async with self._lock:
+                    if self._status is SessionStatus.RUNNING and self._runners.get(channel) is runner:
+                        await self._pause_live_locked("output_multiplier_failed")
+                raise RuntimeError("output multiplier was not confirmed") from failure
+
+    async def _dispatch_manual_planned_event(
+        self,
+        *,
+        cursor: int,
+        prior_cursor: int,
+        prior_event_id: str | None,
+    ) -> SessionState:
+        async with self._turn_lock:
+            return await self._dispatch_manual_planned_event_locked(
+                cursor=cursor,
+                prior_cursor=prior_cursor,
+                prior_event_id=prior_event_id,
+            )
+
+    async def _dispatch_manual_planned_event_locked(
+        self,
+        *,
+        cursor: int,
+        prior_cursor: int,
+        prior_event_id: str | None,
+    ) -> SessionState:
+        """Submit a manual event before publishing its cursor and identifier."""
+
+        async with self._lock:
+            if (
+                self._status is not SessionStatus.RUNNING
+                or self._mode != "novel"
+                or not self._planned_manual
+                or not 0 <= cursor < len(self._planned_events)
+            ):
+                raise RuntimeError("manual planned session is not running")
+            event = self._planned_events[cursor]
+
+        try:
+            async with self._lock:
+                # An explicit reader advance replaces active SET channels now.
+                # Retire their workers and clear device queues before claiming
+                # fresh output ownership; submitting to the old runner would
+                # defer both waveform and strength until its cycle boundary.
+                replacements = tuple(
+                    channel
+                    for channel, directive in event.channels.items()
+                    if directive.mode is DirectiveMode.SET and channel in self._runners
+                )
+                replace_waveform = getattr(self.game_loop, "replace_timeline_waveform", None)
+                if replacements:
+                    if callable(replace_waveform):
+                        self._claim_output_generations(replacements)
+                    else:
+                        self._require_output_clear(replacements)
+                for channel in replacements:
+                    await self._retire_runner_locked(channel, "event_change")
+                for channel in replacements:
+                    if callable(replace_waveform):
+                        await replace_waveform(channel)
+                    else:
+                        result = await self.game_loop.clear_output(channel)
+                        self._require_clear_result(result, channel)
+                submissions = await self._activate_event_locked(
+                    event,
+                    cursor=cursor,
+                    append=False,
+                    publish=False,
+                )
+
+            for channel, runner, directive in submissions:
+                async with self._lock:
+                    if not self._submission_is_current(channel, runner, directive):
+                        continue
+                await runner.submit(directive)
+        except BaseException:
+            async with self._lock:
+                if (
+                    self._status is SessionStatus.RUNNING
+                    and self._mode == "novel"
+                    and self._planned_manual
+                ):
+                    self._event_cursor = prior_cursor
+                    self._current_event_id = prior_event_id
+                    await self._pause_live_locked("manual_planned_transition_failure")
+            raise
+
+        async with self._lock:
+            if (
+                self._status is not SessionStatus.RUNNING
+                or self._mode != "novel"
+                or not self._planned_manual
+            ):
+                raise RuntimeError("manual planned session is not running")
+            self._event_cursor = cursor
+            self._current_event_id = event.event_id
+            return self.to_state()
+
     async def _activate_event_locked(
         self,
         resolved: PlotEvent,
         *,
         cursor: int,
         append: bool,
+        publish: bool = True,
     ) -> list[tuple[str, ChannelCycleRunner, CycleDirective]]:
         if append:
             self._plot_events.append(resolved)
-        self._event_cursor = cursor
-        self._current_event_id = resolved.event_id
+        if publish:
+            self._event_cursor = cursor
+            self._current_event_id = resolved.event_id
 
         requested_stops = tuple(
             channel
@@ -697,11 +895,20 @@ class SessionController:
             self._retained = {}
             self._runners = {}
             self._planned_resume_directives = self._resume_directives(cursor)
+            previous_cursor = self._event_cursor
             self._event_cursor = cursor
+            previous_event_id = self._current_event_id
             self._current_event_id = None
             self._set_status(SessionStatus.RUNNING)
-            self._start_planned_task_locked(cursor)
-            return self.to_state()
+            if not self._planned_manual:
+                self._start_planned_task_locked(cursor)
+                return self.to_state()
+
+        return await self._dispatch_manual_planned_event(
+            cursor=cursor,
+            prior_cursor=previous_cursor,
+            prior_event_id=previous_event_id,
+        )
 
     def _resume_directives(self, cursor: int) -> dict[str, ChannelDirective]:
         current = self._planned_events[cursor]
@@ -865,7 +1072,7 @@ class SessionController:
                 session_id=session_id,
                 seed=self.seed,
                 plot_events=tuple(self._plot_events),
-                cycles=self._completed_cycle_records(),
+                cycles=self._archive_cycle_records(),
             )
             manifest = self._completed_manifest(
                 replay_id=replay_id,
@@ -1257,6 +1464,7 @@ class SessionController:
             clock=lambda: self._active_offset_ms() / 1000,
             sleeper=self._sleeper,
             on_cycle=record_cycle,
+            output_percent=self.output_percent[channel] if self._mode == "novel" else DEFAULT_OUTPUT_PERCENT,
         )
         self._runners[channel] = runner
         watcher = asyncio.create_task(
@@ -1505,8 +1713,8 @@ class SessionController:
         ):
             raise RuntimeError("output clear was not confirmed")
 
-    def _completed_cycle_records(self) -> tuple[CycleRecord, ...]:
-        records = [record for record in self._cycle_records.values() if record.completed]
+    def _archive_cycle_records(self) -> tuple[CycleRecord, ...]:
+        records = [record for record in self._cycle_records.values() if record.completed or record.strength_changes]
         return tuple(
             record
             for _, record in sorted(
@@ -1678,6 +1886,7 @@ class SessionController:
         self._planned_events = ()
         self._planned_duration_ms = 0
         self._planned_task = None
+        self._planned_manual = False
         self._archive = None
         self._planned_resume_directives = {}
         self._prepared_finish = None

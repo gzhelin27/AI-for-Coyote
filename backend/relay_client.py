@@ -8,6 +8,7 @@
 - APP 上行：devices.snapshot（设备列表）、slots.patch（强度/状态）、custom.action（反馈按钮）。
 """
 import asyncio
+from copy import deepcopy
 import json
 import logging
 
@@ -32,6 +33,7 @@ class RelayClient:
         reconnect_delay_s: float = 3,
         on_event=None,   # async fn(event: str, payload: dict)
         on_action=None,  # async fn(action: int, client_id: str)
+        rpc_timeout_s: float = 5.0,
     ) -> None:
         self.url = url
         self.reconnect_delay_s = reconnect_delay_s
@@ -43,6 +45,9 @@ class RelayClient:
         self.controller_id: str | None = None
         self.clients: dict[str, dict] = {}  # clientId -> {devices, props, slotState}
         self.last_error: str = ""
+        self.rpc_timeout_s = rpc_timeout_s
+        self._pending_requests: dict[tuple[str, str], asyncio.Future] = {}
+        self._pending_channels: dict[tuple[str, str], int | None] = {}
 
     # ---------- 状态 ----------
     def get_slot_id(self, client_id: str | None = None) -> str | None:
@@ -107,6 +112,7 @@ class RelayClient:
                 logger.warning("中继连接失败/断开: %s，%ss 后重连", exc, self.reconnect_delay_s)
             finally:
                 self.ws = None
+                self._fail_pending_requests()
                 self.status = "disconnected"
                 self.clients.clear()
                 await self._emit("disconnected", {"error": self.last_error})
@@ -135,6 +141,7 @@ class RelayClient:
             asyncio.create_task(self._emit("client_attached", frame))
         elif ftype == "client_disconnected":
             cid = frame.get("clientId")
+            self._fail_pending_requests(cid)
             self.clients.pop(cid, None)
             if not self.clients:
                 self.status = "waiting"
@@ -172,6 +179,11 @@ class RelayClient:
                 ] + list(added)
                 asyncio.create_task(self._emit("devices_patch", data))
             elif ev == "slots.patch":
+                # The display cache is cumulative and its nested dictionaries
+                # can be mutated by later patches before an async callback runs.
+                # Safety consumers need the exact delta from this sender.
+                report = deepcopy(data)
+                report["client_id"] = cid
                 for slot in data.get("slots") or []:
                     sid = slot.get("slotId")
                     if not sid:
@@ -181,7 +193,7 @@ class RelayClient:
                     client["props"], client["slotState"] = props, slot_state
                     # 设备当前是这台 slot 时，直接给 props 打上 slotId 方便安全层读取
                     props.setdefault("slotId", sid)
-                asyncio.create_task(self._emit("slots_patch", data))
+                asyncio.create_task(self._emit("slots_patch", report))
             elif ev == "custom.action":
                 action = data.get("action")
                 logger.info("收到 APP 反馈按钮: %s (来自 %s)", action, cid)
@@ -189,6 +201,12 @@ class RelayClient:
                 if self.on_action:
                     asyncio.create_task(self.on_action(action, cid))
         elif data.get("t") == "resp":
+            request_id = data.get("reqId")
+            if not isinstance(request_id, str):
+                return
+            pending = self._pending_requests.get((cid, request_id))
+            if pending is not None and not pending.done():
+                pending.set_result(data)
             result = data.get("result")
             err = data.get("error")
             if err:
@@ -197,15 +215,93 @@ class RelayClient:
                 logger.debug("RPC %s 完成: %s", data.get("reqId"), result)
 
     async def send_frame(self, frame: dict) -> bool:
-        """发送服务器帧；未连接返回 False。"""
-        if self.ws is None:
+        """Confirm clear/strength RPC completion; waveform playback stays async."""
+        ws = self.ws
+        if ws is None:
             return False
+        data = frame.get("data") or {}
+        operation = data.get("data") or {}
+        wait_for_completion = data.get("t") == "req" and (
+            data.get("m") == "device.op.clear"
+            or (data.get("m") == "device.op" and operation.get("t") in (3, 7))
+        )
+        pending = None
+        key = (frame.get("clientId"), data.get("reqId"))
+        if wait_for_completion:
+            if not all(isinstance(value, str) and value for value in key):
+                return False
+            if key in self._pending_requests:
+                return False
+            pending = asyncio.get_running_loop().create_future()
+            # Register before send: a fast APP can respond while send is yielding.
+            self._pending_requests[key] = pending
+            self._pending_channels[key] = operation.get("c")
         try:
-            await self.ws.send(json.dumps(frame, ensure_ascii=False))
+            await ws.send(json.dumps(frame, ensure_ascii=False))
+            if pending is not None:
+                response = await asyncio.wait_for(pending, self.rpc_timeout_s)
+                result = response.get("result")
+                if response.get("error") or not isinstance(result, dict):
+                    return False
+                if data["m"] == "device.op.clear":
+                    return result == {}
+                # V4 task completion, not socket delivery, orders different
+                # operation-type queues (notably reset t=7 then add t=3).
+                completed = (
+                    result.get("reason") == "completed"
+                    and result.get("type") == operation["t"]
+                    and result.get("slotId", operation.get("s")) == operation.get("s")
+                    and result.get("channel", operation.get("c")) == operation.get("c")
+                )
+                if not completed:
+                    logger.warning("RPC %s 未确认执行完成: %s", key[1], result)
+                return completed
             return True
+        except asyncio.TimeoutError:
+            logger.warning("RPC %s 等待 APP 执行确认超时", key[1])
+            return False
         except Exception as exc:  # noqa: BLE001
             logger.warning("发送失败: %s", exc)
             return False
+        finally:
+            if pending is not None:
+                if self._pending_requests.get(key) is pending:
+                    self._pending_requests.pop(key, None)
+                    self._pending_channels.pop(key, None)
+                if not pending.done():
+                    pending.cancel()
+
+    def _fail_pending_requests(self, client_id: str | None = None) -> None:
+        for (cid, _), pending in tuple(self._pending_requests.items()):
+            if (client_id is None or cid == client_id) and not pending.done():
+                pending.set_result({"error": "disconnected"})
+
+    def interrupt_pending_operations(self, channels: tuple[int, ...]) -> None:
+        """Release ACK waiters before a higher-priority safety clear takes locks."""
+        for key, pending in tuple(self._pending_requests.items()):
+            channel = self._pending_channels.get(key)
+            if (channel is None or channel in channels) and not pending.done():
+                pending.set_result({"error": "safety_preempted"})
+
+    async def send_clear_frames(self, frames: list[dict]) -> list[bool]:
+        """Dispatch all zeroing frames first, then wait for all confirmations.
+
+        Clearing B must not wait for an unresponsive A. This batch is restricted
+        to clear/reset/reduction commands; normal activation stays sequential.
+        """
+        for frame in frames:
+            rpc = frame.get("data") or {}
+            op = rpc.get("data") or {}
+            safe = rpc.get("m") == "device.op.clear" or (
+                rpc.get("m") == "device.op" and (
+                    (op.get("t") == 7 and op.get("v") == 0)
+                    or (op.get("t") == 3 and isinstance(op.get("v"), (int, float))
+                        and op["v"] <= 0)
+                )
+            )
+            if not safe:
+                raise ValueError("clear batch cannot contain positive output")
+        return list(await asyncio.gather(*(self.send_frame(frame) for frame in frames)))
 
     async def _emit(self, event: str, payload: dict) -> None:
         if self.on_event:

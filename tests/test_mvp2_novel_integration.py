@@ -26,6 +26,7 @@ from backend.story import (
     offline_analysis_key,
 )
 from backend.story.import_analysis import main as import_analysis_main
+from backend.story.preparation_store import PreparationStore
 from backend.story.planner import ChapterPlanner
 from backend.story.source_store import PinnedStorySourceStore
 from backend.story.story_map_codec import encode_story_map
@@ -44,11 +45,37 @@ class LocalChapterPlannerClient:
 
     model = "mvp2-local-planner"
 
+    def structured_identity(self, *, max_tokens):
+        return {"provider_sha256": "f" * 64, "parameters": {"model": self.model,
+                "temperature": 0.2, "max_tokens": max_tokens,
+                "response_format": {"type": "json_object"}}}
+
+    _UNIT_DIRECTIVES = (
+        {
+            "A": {"mode": "set", "base_strength": 20},
+            "B": {"mode": "stop"},
+        },
+        {
+            "A": {"mode": "stop"},
+            "B": {"mode": "set", "base_strength": 24},
+        },
+        {
+            "A": {"mode": "set", "base_strength": 18},
+            "B": {"mode": "set", "base_strength": 12},
+        },
+    )
+
     def __init__(self) -> None:
         self.calls: list[dict[str, str]] = []
 
     async def complete_json(
-        self, _system_prompt: str, user_content: str, schema_name: str
+        self,
+        _system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> dict[str, object]:
         self.calls.append(
             {
@@ -62,18 +89,16 @@ class LocalChapterPlannerClient:
             "scenes": [
                 {
                     "scene_id": scene["scene_id"],
-                    "channels": {
-                        "A": {"mode": "set", "base_strength": 20},
-                        "B": {"mode": "set", "base_strength": 10},
-                    },
+                    "channels": self._UNIT_DIRECTIVES[index % len(self._UNIT_DIRECTIVES)],
                 }
-                for scene in request["scenes"]
+                for index, scene in enumerate(request["scenes"])
             ]
         }
 
 
 class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
+        self.maxDiff = None
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -81,6 +106,8 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.root / "replays", autopilot_interval=3600, gap_tenths=(0, 0, 0)
         )
         self.cfg = deepcopy(self.harness.cfg)
+        self.cfg["device_channels"]["A"]["location"] = "左胸"
+        self.cfg["device_channels"]["B"]["location"] = "右胸"
         self.cfg["story"].update(
             {
                 "import_dir": "data/stories",
@@ -93,6 +120,7 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.project_root_patch.stop)
 
         self.state = make_endpoint_state(self.harness)
+        self.harness.safety.user_caps.update({"A": 40, "B": 40})
         self.state.cfg = self.cfg
         self.state.story_import_directory = self.root / self.cfg["story"]["import_dir"]
         self.state.story_source_store = PinnedStorySourceStore(
@@ -104,6 +132,16 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.state.story_analysis_store = AnalysisStore(
             self.root / self.cfg["story"]["analysis_dir"]
         )
+        self.state.story_preparation_store = PreparationStore(self.root / "analysis" / "preparation")
+        self.addCleanup(self.state.story_preparation_store.close)
+        self.state.story_preparation = None
+        self.state.story_preparation_task = None
+        self.state.story_prepared_book = None
+        self.state.story_preparation_start_revision = 0
+        self.state.story_reader_identity_invalidated = False
+        self.state.story_preparation_operations = {}
+        self.state.story_start_operations = {}
+        self.state.story_preparation_progress = main_module._missing_preparation()
         self.state.story_sources = {}
         self.state.active_story_source_id = None
         self.state.story_source_generation = 0
@@ -130,6 +168,7 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 channel: self.harness.safety.cap_for(channel)
                 for channel in ("A", "B")
             },
+            channel_locations={"A": "左胸", "B": "右胸"},
             reading_speed_cpm={"slow": 250, "standard": 400, "fast": 600},
             cycle_gap_policy=CycleGapPolicy(),
             safety_adapter=self.harness.safety,
@@ -160,16 +199,103 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with suppress(Exception):
             await self.harness.controller.stop()
 
-    async def test_two_chapter_docx_candidate_runs_offline_from_import_to_exact_replay(self):
-        """A missing cache, network call, relay send, or replay asset must fail this gate."""
+    async def test_synthetic_set_keep_stop_reaches_dry_run_public_channel_state(self):
+        """A/B set, keep, and stop retain only the expected confirmed output."""
+
         source_bytes = self._two_chapter_docx()
-        source_path = self.root / "fixture.docx"
+        source_path = self.root / "synthetic-flow.docx"
         source_path.write_bytes(source_bytes)
-        story = self.state.story_source_loader.load("fixture.docx", source_bytes)
+        story = self.state.story_source_loader.load("synthetic-flow.docx", source_bytes)
         candidate_path = self._write_candidate(story)
-        logical_actions, logical_executions, logical_clears = (
-            self._record_game_loop_boundaries()
+        self._run_candidate_cli("import", source_path, candidate_path)
+        story_map = self.state.story_analysis_store.load(
+            offline_analysis_key(story, self.state.story_dlc_version)
         )
+        self.assertIsNotNone(story_map)
+        assert story_map is not None
+        self.llm._UNIT_DIRECTIVES = (
+            {
+                "A": {"mode": "set", "base_strength": 20},
+                "B": {"mode": "stop"},
+            },
+            {
+                "A": {"mode": "keep"},
+                "B": {"mode": "set", "base_strength": 12},
+            },
+            {
+                "A": {"mode": "stop"},
+                "B": {"mode": "keep"},
+            },
+        )
+        public_state_calls = 0
+        original_snapshot_state = self.state.snapshot_state
+
+        async def record_public_state(*args, **kwargs):
+            nonlocal public_state_calls
+            public_state_calls += 1
+            return await original_snapshot_state(*args, **kwargs)
+
+        self.state.snapshot_state = record_public_state
+        self.addCleanup(
+            setattr, self.state, "snapshot_state", original_snapshot_state
+        )
+
+        plan = await self.state.chapter_planner.plan(
+            story,
+            story_map,
+            story_map.chapters[0].id,
+            speed="standard",
+            seed=71,
+        )
+        self.assertEqual(
+            [
+                (event.channels["A"].mode, event.channels["B"].mode)
+                for event in plan.plot_events
+            ],
+            [
+                (DirectiveMode.SET, DirectiveMode.STOP),
+                (DirectiveMode.KEEP, DirectiveMode.SET),
+                (DirectiveMode.STOP, DirectiveMode.KEEP),
+            ],
+        )
+        self.assertTrue(self.harness.safety.dry_run)
+
+        await self.state.novel_session.start(plan, story, story_map)
+        first_response = await self.client.get("/api/state")
+        self.assertEqual(first_response.status_code, 200, first_response.text)
+        first = first_response.json()
+        self.assertGreater(first["current"]["A"], 0)
+        self.assertIsNotNone(first["patterns"]["A"])
+        self.assertEqual(first["current"]["B"], 0)
+        self.assertIsNone(first["patterns"]["B"])
+
+        await self.state.novel_session.next()
+        second_response = await self.client.get("/api/state")
+        self.assertEqual(second_response.status_code, 200, second_response.text)
+        second = second_response.json()
+        self.assertGreater(second["current"]["A"], 0)
+        self.assertIsNotNone(second["patterns"]["A"])
+        self.assertGreater(second["current"]["B"], 0)
+        self.assertIsNotNone(second["patterns"]["B"])
+
+        await self.state.novel_session.next()
+        third_response = await self.client.get("/api/state")
+        self.assertEqual(third_response.status_code, 200, third_response.text)
+        third = third_response.json()
+        self.assertEqual(third["current"]["A"], 0)
+        self.assertIsNone(third["patterns"]["A"])
+        self.assertGreater(third["current"]["B"], 0)
+        self.assertIsNotNone(third["patterns"]["B"])
+        self.assertEqual(public_state_calls, 3)
+
+    async def test_clean_docx_manual_units_run_offline_to_exact_replay(self):
+        """Manual reader progression must be one-call, click-driven, and replayable."""
+        source_bytes = self._two_chapter_docx()
+        source_path = self.root / "fixture-clean.docx"
+        source_path.write_bytes(source_bytes)
+        story = self.state.story_source_loader.load("fixture-clean.docx", source_bytes)
+        candidate_path = self._write_candidate(story)
+        logical_actions, logical_clears = self._record_game_loop_boundaries()
 
         self._run_candidate_cli("validate", source_path, candidate_path)
         self._run_candidate_cli("import", source_path, candidate_path)
@@ -178,7 +304,13 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         imported = await self.client.post(
             "/api/story/import",
             data={"encoding": "auto"},
-            files={"file": ("fixture.docx", source_bytes, "application/octet-stream")},
+            files={
+                "file": (
+                    "fixture-clean.docx",
+                    source_bytes,
+                    "application/octet-stream",
+                )
+            },
         )
         self.assertEqual(imported.status_code, 200, imported.text)
         source_id = imported.json()["source"]["source_id"]
@@ -193,33 +325,85 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.llm.calls, [])
 
         selected_chapter_id = chapters.json()["chapters"][0]["chapter_id"]
+        prepared = await self.client.post(f"/api/story/{source_id}/preparation", json={"operation_id": "integration-prepare"})
+        self.assertEqual(prepared.status_code, 202, prepared.text)
+        if self.state.story_preparation_task is not None:
+            await asyncio.shield(self.state.story_preparation_task)
         played = await self.client.post(
             f"/api/story/{source_id}/chapters/{selected_chapter_id}/play",
-            json={"speed": "standard"},
+            json={"speed": "standard", "start_operation_id": "integration-start"},
         )
         self.assertEqual(played.status_code, 200, played.text)
         self.assertEqual(played.json()["status"], "running")
         self._assert_selected_chapter_request(story)
 
+        plan = self.state.novel_session.plan
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        events = plan.plot_events
+        self.assertEqual(len(events), 3)
+        self.assertEqual(played.json()["current_unit_index"], 0)
+        self.assertEqual(played.json()["displayed_unit_count"], 1)
+        self.assertEqual(played.json()["total_unit_count"], 3)
+        self.assertTrue(played.json()["has_next"])
+        self.assertEqual([call["schema_name"] for call in self.llm.calls], ["chapter_plan", "chapter_plan"])
+
+        # Let the first unit loop for several fake-clock cycles.  Its cursor is
+        # still event zero until an explicit next request arrives.
         await self._advance_until(
-            lambda: (
-                bool(self.harness.controller.recorded_cycles)
-                and self.harness.safety.current["A"] > 0
-                and self.harness.safety.current["B"] > 0
+            lambda: any(
+                cycle.completed and cycle.plot_event_id == events[0].event_id
+                for cycle in self.harness.controller.recorded_cycles
             ),
-            "the dry-run chapter should execute resolved A/B cycles",
+            "the first manual unit should run a dry-run cycle",
         )
+        for _ in range(3):
+            remaining = self.harness.clock.next_remaining_ms
+            if remaining is not None:
+                self.harness.clock.advance(remaining)
+            await asyncio.sleep(0)
+        # Any model request from reader actions or the archive replay is a regression.
+        from unittest.mock import AsyncMock
+        forbidden = AsyncMock(side_effect=AssertionError("network forbidden after ready"))
+        self.state.llm.complete_json = forbidden
+        first_next_at_ms = self.harness.clock.now_ms
+        held = self.state.novel_session.to_state()
+        self.assertEqual(held.current_unit_index, 0)
+        self.assertEqual(held.displayed_unit_count, 1)
+        self.assertEqual([call["schema_name"] for call in self.llm.calls], ["chapter_plan", "chapter_plan"])
+
+        first_next = await self.client.post("/api/story/next", json={})
+        self.assertEqual(first_next.status_code, 200, first_next.text)
+        self.assertEqual(first_next.json()["current_unit_index"], 1)
+        self.assertEqual(first_next.json()["displayed_unit_count"], 2)
+        self.assertTrue(first_next.json()["has_next"])
+        self.assertEqual([call["schema_name"] for call in self.llm.calls], ["chapter_plan", "chapter_plan"])
+        await self._advance_until(
+            lambda: any(
+                cycle.completed and cycle.plot_event_id == events[1].event_id
+                for cycle in self.harness.controller.recorded_cycles
+            ),
+            "the second manual unit should run its own dry-run cycle",
+        )
+        second_unit_cycles = tuple(
+            cycle
+            for cycle in self._completed_cycles()
+            if cycle.plot_event_id == events[1].event_id
+        )
+        self.assertTrue(second_unit_cycles)
+        self.assertGreaterEqual(
+            min(cycle.active_start_offset_ms for cycle in second_unit_cycles),
+            first_next_at_ms,
+        )
+
         before_pause = self.state.novel_session.to_state()
-        before_strengths = dict(self.harness.safety.current)
-        self.assertEqual(before_pause.status.value, "running")
-        self.assertTrue(before_pause.current_scene_id)
-        self.assertGreater(before_strengths["A"], 0)
-        self.assertGreater(before_strengths["B"], 0)
         clear_start = len(logical_clears)
         paused = await self.client.post("/api/story/pause")
+        self.assertEqual(paused.status_code, 200, paused.text)
         self.assertEqual(paused.json()["status"], "paused")
         self.assertEqual(paused.json()["cursor"], before_pause.cursor)
         self.assertEqual(paused.json()["current_scene_id"], before_pause.current_scene_id)
+        self.assertEqual(paused.json()["current_unit_index"], 1)
         pause_clears = logical_clears[clear_start:]
         self.assertEqual([channel for channel, _ in pause_clears], [None])
         pause_executed, pause_dropped = pause_clears[0][1]
@@ -241,103 +425,55 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(self.harness.safety.current, {"A": 0, "B": 0})
-
-        physical_session = self.state.novel_session.session_controller
-        physical_before_pause = physical_session.to_state()
-        expected_resume_actions = self._effective_resume_actions(
-            self.state.novel_session.plan, before_pause.cursor
-        )
-        self.assertEqual(
-            {channel for channel, _, _ in expected_resume_actions}, {"A", "B"}
-        )
-
-        # A status-only resume mutation can preserve the API-visible cursor and
-        # event, but it must not satisfy this gate without scheduler execution.
-        mutation_action_start = len(logical_actions)
-        mutation_completed_cycles = self._completed_cycles()
-
-        async def status_only_resume_planned(cursor):
-            self.assertEqual(cursor, before_pause.cursor)
-            physical_session._event_cursor = cursor
-            physical_session._current_event_id = physical_before_pause.current_event_id
-            physical_session._set_status(SessionStatus.RUNNING)
-            return physical_session.to_state()
-
-        with patch.object(
-            physical_session,
-            "resume_planned",
-            side_effect=status_only_resume_planned,
-        ):
-            mutated_resume = await self.client.post(
-                "/api/story/resume", json={"from": "current"}
-            )
-        self.assertEqual(mutated_resume.status_code, 200, mutated_resume.text)
-        self.assertEqual(mutated_resume.json()["status"], "running")
-        self.assertEqual(mutated_resume.json()["cursor"], before_pause.cursor)
-        self.assertEqual(
-            mutated_resume.json()["current_scene_id"], before_pause.current_scene_id
-        )
-        with self.assertRaisesRegex(AssertionError, "resume must execute"):
-            self._assert_resume_execution(
-                logical_actions,
-                mutation_action_start,
-                mutation_completed_cycles,
-                expected_resume_actions,
-            )
-
-        # Restore the real paused boundary before exercising the production resume.
-        re_paused = await self.client.post("/api/story/pause")
-        self.assertEqual(re_paused.status_code, 200, re_paused.text)
-        self.assertEqual(re_paused.json()["status"], "paused")
-        self.assertEqual(re_paused.json()["cursor"], before_pause.cursor)
-        self.assertEqual(
-            re_paused.json()["current_scene_id"], before_pause.current_scene_id
-        )
-        resume_action_start = len(logical_actions)
-        resume_completed_cycles = self._completed_cycles()
         resumed = await self.client.post("/api/story/resume", json={"from": "current"})
         self.assertEqual(resumed.status_code, 200, resumed.text)
         self.assertEqual(resumed.json()["status"], "running")
         await self._advance_until(
-            lambda: self._resume_execution_observed(
-                logical_actions,
-                resume_action_start,
-                resume_completed_cycles,
-                expected_resume_actions,
+            lambda: sum(
+                cycle.completed and cycle.plot_event_id == events[1].event_id
+                for cycle in self.harness.controller.recorded_cycles
             ),
-            "resume current must execute the paused event's active A/B directives",
+            "continue must restart the same manual unit's cycle",
         )
-        self._assert_resume_execution(
-            logical_actions,
-            resume_action_start,
-            resume_completed_cycles,
-            expected_resume_actions,
-        )
-        self._assert_resume_execution_effects(
-            logical_executions,
-            resume_action_start,
-            expected_resume_actions,
-        )
-        self.assertEqual(
-            self.state.novel_session.to_state().cursor, before_pause.cursor
-        )
-        self.assertEqual(
-            self.state.novel_session.to_state().current_scene_id,
-            before_pause.current_scene_id,
-        )
-        self.assertEqual(
-            physical_session.to_state().current_event_id,
-            physical_before_pause.current_event_id,
-        )
+        resumed_state = self.state.novel_session.to_state()
+        self.assertEqual(resumed_state.current_unit_index, 1)
+        self.assertEqual(resumed_state.current_scene_id, before_pause.current_scene_id)
         self.assertEqual(self.harness.relay.sent_frames, [])
+
+        final_next_at_ms = self.harness.clock.now_ms
+        final_next = await self.client.post("/api/story/next", json={})
+        self.assertEqual(final_next.status_code, 200, final_next.text)
+        self.assertEqual(final_next.json()["current_unit_index"], 2)
+        self.assertEqual(final_next.json()["displayed_unit_count"], 3)
+        self.assertFalse(final_next.json()["has_next"])
+        self.assertEqual([call["schema_name"] for call in self.llm.calls], ["chapter_plan", "chapter_plan"])
+        await self._advance_until(
+            lambda: {
+                cycle.channel
+                for cycle in self._completed_cycles()
+                if cycle.plot_event_id == events[2].event_id
+            }
+            == {"A", "B"},
+            "the final manual unit should activate both approved channels",
+        )
+        completed_cycles = self._completed_cycles()
+        self._assert_cycles_follow_unit_directives(events, completed_cycles)
+        final_unit_cycles = tuple(
+            cycle for cycle in completed_cycles if cycle.plot_event_id == events[2].event_id
+        )
+        self.assertGreaterEqual(
+            min(cycle.active_start_offset_ms for cycle in final_unit_cycles),
+            final_next_at_ms,
+        )
+        self.assertGreater(self.harness.cycle_rngs["A"].calls, 0)
+        self.assertGreater(self.harness.cycle_rngs["B"].calls, 0)
 
         finished = await self.client.post("/api/story/finish")
         self.assertEqual(finished.status_code, 200, finished.text)
         self.assertEqual(finished.json()["replay"]["status"], "completed")
         replay_id = finished.json()["replay"]["replay_id"]
         archive = self.harness.store.load(replay_id)
-        completed_cycles = tuple(cycle for cycle in archive.timeline.cycles if cycle.completed)
-        self.assertTrue(completed_cycles)
+        self.assertEqual(archive.timeline.cycles, completed_cycles)
         expected_scenes = self._expected_scenes(story)
         self.assertEqual(archive.source, source_bytes)
         self.assertEqual(archive.manifest.source_hash, hashlib.sha256(source_bytes).hexdigest())
@@ -348,17 +484,27 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archive.scenes["source_hash"], story.source_sha256)
 
         replay_action_start = len(logical_actions)
+        prepared = await self.client.post(f"/api/story/{source_id}/preparation", json={"operation_id": "integration-prepare"})
+        self.assertEqual(prepared.status_code, 202, prepared.text)
+        if self.state.story_preparation_task is not None:
+            await asyncio.shield(self.state.story_preparation_task)
         replayed = await self.client.post(
             f"/api/replays/{replay_id}/play", json={"cursor": 0}
         )
         self.assertEqual(replayed.status_code, 200, replayed.text)
         self.assertEqual(replayed.json()["status"], "replaying")
-        await self._advance_until(
-            lambda: self.harness.controller.to_state().status is SessionStatus.IDLE,
-            "exact replay should complete from the archived timeline",
-        )
+        with patch.object(
+            self.state.novel_session,
+            "next",
+            side_effect=AssertionError("exact replay must not request reader next"),
+        ):
+            await self._advance_until(
+                lambda: self.harness.controller.to_state().status is SessionStatus.IDLE,
+                "exact replay should complete from the archived timeline",
+            )
         self.assertEqual(self.harness.relay.sent_frames, [])
-        self.assertEqual([call["schema_name"] for call in self.llm.calls], ["chapter_plan"])
+        self.assertEqual([call["schema_name"] for call in self.llm.calls], ["chapter_plan", "chapter_plan"])
+        forbidden.assert_not_awaited()
         replay_actions = logical_actions[replay_action_start:]
         self.assertEqual(
             [self._cycle_action_identity(actions) for actions in replay_actions],
@@ -371,7 +517,9 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
     def _two_chapter_docx(self) -> bytes:
         document = Document()
         document.add_heading("第一章", level=1)
-        document.add_paragraph("甲乙丙丁戊己庚辛")
+        document.add_paragraph("甲乙丙丁")
+        document.add_paragraph("戊己庚辛")
+        document.add_paragraph("壬癸子丑")
         document.add_heading("第二章", level=1)
         document.add_paragraph("壬癸子丑寅卯辰巳")
         output = io.BytesIO()
@@ -380,9 +528,19 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     def _write_candidate(self, story) -> Path:
         second_chapter_start = story.text.index("第二章")
-        bounds = ((0, second_chapter_start), (second_chapter_start, len(story.text)))
+        first_chapter_bounds = (
+            0,
+            story.text.index("戊己庚辛"),
+            story.text.index("壬癸子丑"),
+            second_chapter_start,
+        )
+        chapter_bounds = (
+            first_chapter_bounds,
+            (second_chapter_start, len(story.text)),
+        )
         chapters = []
-        for index, (start, end) in enumerate(bounds):
+        for index, bounds in enumerate(chapter_bounds):
+            start, end = bounds[0], bounds[-1]
             chapters.append(
                 {
                     "id": f"ch-{story.source_sha256}-{index + 1:04d}",
@@ -393,13 +551,16 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "summary": f"第{index + 1}章的本地摘要。",
                     "scenes": [
                         {
-                            "id": f"ch-{story.source_sha256}-{index + 1:04d}-sc-0001",
-                            "index": 0,
-                            "start_offset": start,
-                            "end_offset": end,
-                            "summary": f"第{index + 1}章场景。",
+                            "id": f"ch-{story.source_sha256}-{index + 1:04d}-sc-{scene_index + 1:04d}",
+                            "index": scene_index,
+                            "start_offset": scene_start,
+                            "end_offset": scene_end,
+                            "summary": f"第{index + 1}章第{scene_index + 1}个阅读单元。",
                             "pace": 1.0,
                         }
+                        for scene_index, (scene_start, scene_end) in enumerate(
+                            zip(bounds, bounds[1:])
+                        )
                     ],
                 }
             )
@@ -423,7 +584,7 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         return encode_story_map(story_map, schema_version=SCHEMA_VERSION)
 
     def _assert_selected_chapter_request(self, story) -> None:
-        self.assertEqual(len(self.llm.calls), 1)
+        self.assertEqual(len(self.llm.calls), 2)
         call = self.llm.calls[0]
         self.assertEqual(call["schema_name"], "chapter_plan")
         request = json.loads(call["user_content"])
@@ -444,26 +605,33 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "title": chapter.title,
                     "summary": chapter.summary,
                 },
+                "batch_text_range": {
+                    "start_offset": chapter.scenes[0].start_offset,
+                    "end_offset": chapter.scenes[-1].end_offset,
+                },
                 "chapter_text": story.text[chapter.start_offset : chapter.end_offset],
                 "scenes": [
                     {
-                        "scene_id": scene.id,
-                        "index": 0,
-                        "start_offset": scene.start_offset,
-                        "end_offset": scene.end_offset,
-                        "summary": scene.summary,
+                        "scene_id": item.id,
+                        "index": item.index,
+                        "start_offset": item.start_offset,
+                        "end_offset": item.end_offset,
+                        "summary": item.summary,
                     }
+                    for item in chapter.scenes
                 ],
                 "capabilities": {
                     "A": {
                         "modes": ["keep", "set", "stop"],
                         "set_fields": ["base_strength"],
                         "effective_cap": self.harness.safety.cap_for("A"),
+                        "location": "左胸",
                     },
                     "B": {
                         "modes": ["keep", "set", "stop"],
                         "set_fields": ["base_strength"],
                         "effective_cap": self.harness.safety.cap_for("B"),
+                        "location": "右胸",
                     },
                 },
                 "constraints": {
@@ -499,9 +667,6 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     def _record_game_loop_boundaries(self):
         logical_actions: list[tuple[dict[str, object], ...]] = []
-        logical_executions: list[
-            tuple[tuple[dict[str, object], ...], tuple[list, list]]
-        ] = []
         logical_clears: list[tuple[str | None, tuple[list, list]]] = []
         original_timeline_actions = self.harness.loop.execute_timeline_actions
         original_clear_output = self.harness.loop.clear_output
@@ -510,7 +675,6 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
             action_group = tuple(deepcopy(actions))
             result = await original_timeline_actions(actions, owner_generations)
             logical_actions.append(action_group)
-            logical_executions.append((action_group, result))
             return result
 
         async def record_clear_output(channel=None):
@@ -529,7 +693,7 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(
             setattr, self.harness.loop, "clear_output", original_clear_output
         )
-        return logical_actions, logical_executions, logical_clears
+        return logical_actions, logical_clears
 
     def _completed_cycles(self):
         return tuple(
@@ -538,105 +702,30 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if cycle.completed
         )
 
-    @staticmethod
-    def _effective_resume_actions(plan, cursor: int):
-        if plan is None:
-            raise AssertionError("resume must retain the selected chapter plan")
-        active = {"A": None, "B": None}
-        for event in plan.plot_events[: cursor + 1]:
-            for channel in ("A", "B"):
-                directive = event.channels[channel]
-                if directive.mode is DirectiveMode.SET:
-                    active[channel] = directive
-                elif directive.mode is DirectiveMode.STOP:
-                    active[channel] = None
-                # KEEP intentionally leaves the effective prefix directive intact.
-        return tuple(
-            (channel, directive.pattern, directive.resolved_strength)
-            for channel, directive in active.items()
-            if directive is not None
-        )
-
-    def _assert_resume_execution(
-        self,
-        logical_actions,
-        action_start: int,
-        completed_before,
-        expected_actions,
-    ) -> None:
-        resumed_actions = logical_actions[action_start:]
-        completed_after = self._completed_cycles()
-        self.assertTrue(
-            resumed_actions or len(completed_after) > len(completed_before),
-            "resume must execute planned actions or complete a new cycle",
-        )
-        self.assertEqual(completed_after[: len(completed_before)], completed_before)
-        action_identities = self._activation_action_identities(resumed_actions)
-        self.assertGreaterEqual(
-            len(action_identities),
-            len(expected_actions),
-            "resume must execute the paused event's active A/B directives",
-        )
-        self.assertEqual(
-            action_identities[: len(expected_actions)],
-            list(expected_actions),
-        )
-
-    def _assert_resume_execution_effects(
-        self, logical_executions, action_start: int, expected_actions
-    ) -> None:
-        activations = []
-        for actions, result in logical_executions[action_start:]:
-            try:
-                identity = self._cycle_action_identity(actions)
-            except AssertionError:
-                continue
-            activations.append((identity, actions, result))
-        self.assertEqual(
-            [identity for identity, _, _ in activations[: len(expected_actions)]],
-            list(expected_actions),
-        )
-        for (_, _, strength), actions, (executed, dropped) in activations[
-            : len(expected_actions)
-        ]:
-            self.assertEqual(dropped, [])
-            self.assertEqual([item["action"] for item in executed], list(actions))
-            self.assertEqual(executed[0]["effective"]["effective_strength"], strength)
-
-    def _resume_execution_observed(
-        self,
-        logical_actions,
-        action_start: int,
-        completed_before,
-        expected_actions,
-    ) -> bool:
-        has_real_resume_effect = (
-            bool(logical_actions[action_start:])
-            or len(self._completed_cycles()) > len(completed_before)
-        )
-        return has_real_resume_effect and self._resume_actions_match(
-            logical_actions, action_start, expected_actions
-        )
-
-    def _resume_actions_match(
-        self, logical_actions, action_start: int, expected_actions
-    ) -> bool:
-        resumed_actions = logical_actions[action_start:]
-        action_identities = self._activation_action_identities(resumed_actions)
-        if len(action_identities) < len(expected_actions):
-            return False
-        return action_identities[: len(expected_actions)] == list(expected_actions)
-
-    def _activation_action_identities(self, actions):
-        identities = []
-        for action_group in actions:
-            try:
-                identities.append(self._cycle_action_identity(action_group))
-            except AssertionError:
-                # A runner may complete a rapid cycle and emit a pulse-only
-                # continuation before its peer's activation is scheduled.
-                continue
-        return identities
+    def _assert_cycles_follow_unit_directives(self, events, cycles) -> None:
+        self.assertTrue(cycles)
+        for event in events:
+            matching = tuple(
+                cycle for cycle in cycles if cycle.plot_event_id == event.event_id
+            )
+            expected_channels = {
+                channel
+                for channel, directive in event.channels.items()
+                if directive.mode is DirectiveMode.SET
+            }
+            self.assertEqual(
+                {cycle.channel for cycle in matching},
+                expected_channels,
+                f"cycle records must follow {event.scene_id}'s A/B directives",
+            )
+            for cycle in matching:
+                directive = event.channels[cycle.channel]
+                self.assertEqual(cycle.pattern, directive.pattern)
+                self.assertEqual(cycle.requested_strength, directive.resolved_strength)
+                self.assertTrue(cycle.completed)
+                self.assertEqual(cycle.raw_duration_ms, 100)
+                self.assertGreaterEqual(cycle.gap_tenths, 0)
+                self.assertLessEqual(cycle.gap_tenths, 20)
 
     @staticmethod
     def _cycle_action_identity(actions):

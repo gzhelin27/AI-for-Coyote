@@ -5,56 +5,6 @@ playback:
   loop_batch_s: 30
   loop_overlap_s: 0.3
 presets:
-  挤压:
-    waveform: wave_挤压
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  气泡:
-    waveform: wave_气泡
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  律动:
-    waveform: wave_律动
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  电波:
-    waveform: wave_电波
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  舞步:
-    waveform: wave_舞步
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  攀登:
-    waveform: wave_攀登
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  树荫:
-    waveform: wave_树荫
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  脉冲:
-    waveform: wave_脉冲
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  呼吸:
-    waveform: wave_呼吸
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  潮汐:
-    waveform: wave_潮汐
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
   连击:
     waveform: wave_连击
     default_duration_s: 6.4
@@ -65,23 +15,8 @@ presets:
     default_duration_s: 6.4
     max_duration_s: 30
     category: 经典波形
-  按捏渐强:
-    waveform: wave_按捏渐强
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  心跳节奏:
-    waveform: wave_心跳节奏
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
   压缩:
     waveform: wave_压缩
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  节奏步伐:
-    waveform: wave_节奏步伐
     default_duration_s: 6.4
     max_duration_s: 30
     category: 经典波形
@@ -95,11 +30,6 @@ presets:
     default_duration_s: 6.4
     max_duration_s: 30
     category: 经典波形
-  波浪涟漪:
-    waveform: wave_波浪涟漪
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
   雨水冲刷:
     waveform: wave_雨水冲刷
     default_duration_s: 6.4
@@ -107,11 +37,6 @@ presets:
     category: 经典波形
   变速敲击:
     waveform: wave_变速敲击
-    default_duration_s: 6.4
-    max_duration_s: 30
-    category: 经典波形
-  信号灯:
-    waveform: wave_信号灯
     default_duration_s: 6.4
     max_duration_s: 30
     category: 经典波形
@@ -125,127 +50,151 @@ presets:
     default_duration_s: 6.4
     max_duration_s: 30
     category: 经典波形
+  174 间断:
+    waveform: import_pulse_174
+    default_duration_s: 1.0
+    max_duration_s: 1.0
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  226 乳:
+    waveform: import_pulse_226
+    default_duration_s: 2.8
+    max_duration_s: 2.8
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  224 腹:
+    waveform: import_pulse_224
+    default_duration_s: 5.0
+    max_duration_s: 5.0
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  220 乳:
+    waveform: import_pulse_220
+    default_duration_s: 2.7
+    max_duration_s: 2.7
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  219 乳:
+    waveform: import_pulse_219
+    default_duration_s: 6.1
+    max_duration_s: 6.1
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  215 九浅:
+    waveform: import_pulse_215
+    default_duration_s: 4.1
+    max_duration_s: 4.1
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  205 长时间:
+    waveform: import_pulse_205
+    default_duration_s: 4.0
+    max_duration_s: 4.0
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  192 惩罚:
+    waveform: import_pulse_192
+    default_duration_s: 6.2
+    max_duration_s: 6.2
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  191 进:
+    waveform: import_pulse_191
+    default_duration_s: 3.0
+    max_duration_s: 3.0
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  190 进:
+    waveform: import_pulse_190
+    default_duration_s: 3.2
+    max_duration_s: 3.2
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  189 进:
+    waveform: import_pulse_189
+    default_duration_s: 6.2
+    max_duration_s: 6.2
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  188 进:
+    waveform: import_pulse_188
+    default_duration_s: 2.6
+    max_duration_s: 2.6
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  186 奶:
+    waveform: import_pulse_186
+    default_duration_s: 2.6
+    max_duration_s: 2.6
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  184 高频:
+    waveform: import_pulse_184
+    default_duration_s: 7.5
+    max_duration_s: 7.5
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  180 间断:
+    waveform: import_pulse_180
+    default_duration_s: 1.0
+    max_duration_s: 1.0
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  '176':
+    waveform: import_pulse_176
+    default_duration_s: 5.7
+    max_duration_s: 5.7
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  175 爬坡:
+    waveform: import_pulse_175
+    default_duration_s: 4.1
+    max_duration_s: 4.1
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  173 笋尖:
+    waveform: import_pulse_173
+    default_duration_s: 3.0
+    max_duration_s: 3.0
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  167 自定40:
+    waveform: import_pulse_167
+    default_duration_s: 2.8
+    max_duration_s: 2.8
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  166 自定39:
+    waveform: import_pulse_166
+    default_duration_s: 2.5
+    max_duration_s: 2.5
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  165 爬坡:
+    waveform: import_pulse_165
+    default_duration_s: 3.1
+    max_duration_s: 3.1
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  161 间断:
+    waveform: import_pulse_161
+    default_duration_s: 6.2
+    max_duration_s: 6.2
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  156 自定29:
+    waveform: import_pulse_156
+    default_duration_s: 2.3
+    max_duration_s: 2.3
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
+  133 自定义6:
+    waveform: import_pulse_133
+    default_duration_s: 2.6
+    max_duration_s: 2.6
+    category: 试算导入组
+    import_group: pulse-trial-20260911-batch24-v1
 custom:
-  wave_挤压:
-    label: 挤压
-    frames:
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-  wave_气泡:
-    label: 气泡
-    frames:
-    - 2D2D2D2D00000000
-    - 2D2D2D2D64646464
-  wave_律动:
-    label: 律动
-    frames:
-    - 0A0A0A0A00000000
-    - 0A0A0A0A32323232
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A32323232
-    - 0A0A0A0A64646464
-    - '1919191964646464'
-    - 1D1D1D1D64646464
-    - '2222222264646464'
-    - '2626262664646464'
-    - 2B2B2B2B64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-  wave_电波:
-    label: 电波
-    frames:
-    - 0A0A0A0A64646464
-    - '1717171764646464'
-    - '2424242464646464'
-    - '3232323264646464'
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-  wave_舞步:
-    label: 舞步
-    frames:
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A64646464
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A64646464
-    - 0A0A0A0A64646464
-  wave_攀登:
-    label: 攀登
-    frames:
-    - '3030303032323232'
-    - 282828283C3C3C3C
-    - '2020202046464646'
-    - '1919191950505050'
-    - 111111115A5A5A5A
-    - 0A0A0A0A64646464
-  wave_树荫:
-    label: 树荫
-    frames:
-    - '6464646464646464'
-    - '6464646464646464'
-  wave_脉冲:
-    label: 脉冲
-    frames:
-    - 0A0A0A0A64646464
-    - 0D0D0D0D64646464
-    - '1010101064646464'
-    - '1313131364646464'
-    - '1616161664646464'
-    - 1C1C1C1C64646464
-    - '2525252564646464'
-    - 2E2E2E2E64646464
-    - '3737373764646464'
-    - '4040404064646464'
-    - 4E4E4E4E64646464
-    - 6C6C6C6C64646464
-    - '7979797964646464'
-    - '8686868664646464'
-    - '9393939364646464'
-    - A0A0A0A064646464
-  wave_潮汐:
-    label: 潮汐
-    frames:
-    - 0A0A0A0A00000000
-    - 0B0B0B0B10101010
-    - 0D0D0D0D21212121
-    - 0E0E0E0E32323232
-    - '1010101042424242'
-    - '1212121253535353'
-    - '1313131364646464'
-    - 151515155C5C5C5C
-    - '1616161654545454'
-    - 181818184C4C4C4C
-    - 1A1A1A1A44444444
-    - 1A1A1A1A00000000
-    - 1B1B1B1B10101010
-    - 1D1D1D1D21212121
-    - 1E1E1E1E32323232
-    - '2020202042424242'
-    - '2222222253535353'
-    - '2323232364646464'
-    - 252525255C5C5C5C
-    - '2626262654545454'
-    - 282828284C4C4C4C
-    - 2A2A2A2A44444444
-    - 0A0A0A0A00000000
   wave_连击:
     label: 连击
     frames:
@@ -322,70 +271,6 @@ custom:
     - 0A0A0A0A64646464
     - 0A0A0A0A00000000
     - 0A0A0A0A00000000
-  wave_按捏渐强:
-    label: 按捏渐强
-    frames:
-    - 0A0A0A0A00000000
-    - 0A0A0A0A1C1C1C1C
-    - 0A0A0A0A00000000
-    - 0A0A0A0A34343434
-    - 0A0A0A0A00000000
-    - 0A0A0A0A49494949
-    - 0A0A0A0A00000000
-    - 0A0A0A0A57575757
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A1C1C1C1C
-    - 0A0A0A0A00000000
-    - 0A0A0A0A34343434
-    - 0A0A0A0A00000000
-    - 0A0A0A0A49494949
-    - 0A0A0A0A00000000
-    - 0A0A0A0A57575757
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-  wave_心跳节奏:
-    label: 心跳节奏
-    frames:
-    - '7070707064646464'
-    - '7070707064646464'
-    - '7070707064646464'
-    - '7070707064646464'
-    - '7070707064646464'
-    - '7070707064646464'
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A4B4B4B4B
-    - 0A0A0A0A53535353
-    - 0A0A0A0A5B5B5B5B
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A4B4B4B4B
-    - 0A0A0A0A53535353
-    - 0A0A0A0A5B5B5B5B
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
   wave_压缩:
     label: 压缩
     frames:
@@ -410,36 +295,6 @@ custom:
     - 0A0A0A0A64646464
     - 0A0A0A0A64646464
     - 0A0A0A0A64646464
-  wave_节奏步伐:
-    label: 节奏步伐
-    frames:
-    - 0A0A0A0A00000000
-    - 0A0A0A0A14141414
-    - 0A0A0A0A28282828
-    - 0A0A0A0A3C3C3C3C
-    - 0A0A0A0A50505050
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A19191919
-    - 0A0A0A0A32323232
-    - 0A0A0A0A4B4B4B4B
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A21212121
-    - 0A0A0A0A42424242
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A32323232
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
-    - 0A0A0A0A64646464
-    - 0A0A0A0A00000000
   wave_颗粒摩擦:
     label: 颗粒摩擦
     frames:
@@ -523,66 +378,6 @@ custom:
     - '2727272742424242'
     - '2828282864646464'
     - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
-  wave_波浪涟漪:
-    label: 波浪涟漪
-    frames:
-    - 0A0A0A0A00000000
-    - 0A0A0A0A32323232
-    - 0A0A0A0A64646464
-    - 0A0A0A0A49494949
-    - '1111111100000000'
-    - '1111111132323232'
-    - '1111111164646464'
-    - '1111111149494949'
-    - '1919191900000000'
-    - '1919191932323232'
-    - '1919191964646464'
-    - '1919191949494949'
-    - '2121212100000000'
-    - '2121212132323232'
-    - '2121212164646464'
-    - '2121212149494949'
-    - '2828282800000000'
-    - '2828282832323232'
-    - '2828282864646464'
-    - '2828282849494949'
-    - '3030303000000000'
-    - '3030303032323232'
-    - '3030303064646464'
-    - '3030303049494949'
-    - '3838383800000000'
-    - '3838383832323232'
-    - '3838383864646464'
-    - '3838383849494949'
-    - 3F3F3F3F00000000
-    - 3F3F3F3F32323232
-    - 3F3F3F3F64646464
-    - 3F3F3F3F49494949
-    - '4747474700000000'
-    - '4747474732323232'
-    - '4747474764646464'
-    - '4747474749494949'
-    - 4F4F4F4F00000000
-    - 4F4F4F4F32323232
-    - 4F4F4F4F64646464
-    - 4F4F4F4F49494949
-    - '5656565600000000'
-    - '5656565632323232'
-    - '5656565664646464'
-    - '5656565649494949'
-    - 5E5E5E5E00000000
-    - 5E5E5E5E32323232
-    - 5E5E5E5E64646464
-    - 5E5E5E5E49494949
-    - '6464646400000000'
-    - '6464646432323232'
-    - '6464646464646464'
-    - '6464646449494949'
-    - '6666666600000000'
-    - '6666666632323232'
-    - '6666666664646464'
-    - '6666666649494949'
     - 0A0A0A0A00000000
   wave_雨水冲刷:
     label: 雨水冲刷
@@ -752,49 +547,6 @@ custom:
     - '7070707064646464'
     - 0A0A0A0A00000000
     - 0A0A0A0A00000000
-  wave_信号灯:
-    label: 信号灯
-    frames:
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - BEBEBEBE64646464
-    - 0A0A0A0A00000000
-    - '1010101021212121'
-    - '1717171742424242'
-    - 1E1E1E1E64646464
-    - 0A0A0A0A00000000
-    - '1010101021212121'
-    - '1717171742424242'
-    - 1E1E1E1E64646464
-    - 0A0A0A0A00000000
-    - '1010101021212121'
-    - '1717171742424242'
-    - 1E1E1E1E64646464
-    - 0A0A0A0A00000000
-    - '1010101021212121'
-    - '1717171742424242'
-    - 1E1E1E1E64646464
-    - 0A0A0A0A00000000
-    - '1010101021212121'
-    - '1717171742424242'
-    - 1E1E1E1E64646464
   wave_挑逗1:
     label: 挑逗1
     frames:
@@ -946,18 +698,1721 @@ custom:
     - 1E1E1E1E64646464
     - 0A0A0A0A00000000
     - 0A0A0A0A00000000
-  wave_呼吸:
-    label: 呼吸
+  import_pulse_174:
+    label: 174 间断
+    frames:
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    - '3232323264646464'
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse- 174 间断-4791120.pulse
+    source_sha256: c52a1bf9fc048eea42af2e976033062266d37c1aa227d663fce3e8db79223241
+    source_pulse: Dungeonlab+pulse:0,1,1=40,23,0,1,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1+section+0,57,0,2,0/35.40-1,100.00-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 1
+      active_samples_25ms: 40
+      padding_25ms: 0
+      sections:
+      - shape_points: 10
+        cycles: 1
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_226:
+    label: 226 乳
     frames:
     - 0A0A0A0A00000000
-    - 0A0A0A0A14141414
-    - 0A0A0A0A28282828
-    - 0A0A0A0A3C3C3C3C
+    - 0D0D0D0D32323232
+    - '1010101064646464'
+    - '1313131364646464'
+    - '1616161664646464'
+    - '1919191964646464'
+    - 1B1B1B1B64646464
+    - 1E1E1E1E5C5C5C5C
+    - '2121212154545454'
+    - 242424244C4C4C4C
+    - '2727272744444444'
+    - 0A0A0A0A35353535
+    - 0A0A0A0A64646464
+    - 0A0A0A0A35353535
+    - 0A0A0A0A64646464
+    - 0A0A0A0A35353535
+    - 0A0A0A0A64646464
+    - 0A0A0A0A35353535
+    - 0A0A0A0A64646464
+    - 0A0A0A0A35353535
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-226 乳-4719571.pulse
+    source_sha256: 921988b6dfab0257f12412f45f4de09b1c21992accbdfca9e21b25348c3f123e
+    source_pulse: Dungeonlab+pulse:63,1,16=0,32,4,2,1/0.00-1,50.00-0,100.00-1,100.00-1,100.00-0,100.00-0,100.00-1,92.01-0,84.03-0,76.04-0,68.06-1+section+0,20,8,1,1/52.55-1,100.00-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 63
+      assumed_rest_ms: 630
+      encoded_rest_ms: 650
+      speed: 1
+      frequency_balance_v2: 16
+      active_samples_25ms: 84
+      padding_25ms: 2
+      sections:
+      - shape_points: 11
+        cycles: 1
+        samples: 44
+        mode: 2
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_224:
+    label: 224 腹
+    frames:
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4B4B4B4B
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4B4B4B4B
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4B4B4B4B
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4B4B4B4B
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4B4B4B4B
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-224 腹-4723861.pulse
+    source_sha256: d60fbe990d62b6252612e99ad791dac587b57cdb923504d5576b135eec0cc8c3
+    source_pulse: Dungeonlab+pulse:16,1,8=0,29,27,1,1/58.39-1,100.00-1+section+0,20,8,1,1/0.00-1,100.00-1+section+0,20,8,1,1/74.70-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 16
+      assumed_rest_ms: 160
+      encoded_rest_ms: 175
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 192
+      padding_25ms: 1
+      sections:
+      - shape_points: 2
+        cycles: 14
+        samples: 112
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_220:
+    label: 220 乳
+    frames:
+    - '7070707064646464'
+    - '7070707064646464'
+    - '7070707064646464'
+    - '7070707064646464'
+    - '7070707064646464'
+    - '7070707064646464'
+    - 0A0A0A0A00000000
+    - 0A0A0A0A21212121
+    - 0A0A0A0A43434343
+    - 0A0A0A0A64646464
+    - 0A0A0A0A32323232
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A21212121
+    - 0A0A0A0A43434343
+    - 0A0A0A0A64646464
+    - 0A0A0A0A32323232
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-220 乳-4727692.pulse
+    source_sha256: 84203a80246e6eff10be5c92a9ba9cc3f558bf01b932059581a3902e8a62b2e2
+    source_pulse: Dungeonlab+pulse:0,1,16=65,20,1,1,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1+section+0,20,8,1,1/0.00-1,33.33-0,66.67-0,100.00-1,50.00-0,0.00-1+section+0,20,8,1,1/0.00-1,50.00-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 16
+      active_samples_25ms: 108
+      padding_25ms: 0
+      sections:
+      - shape_points: 6
+        cycles: 1
+        samples: 24
+        mode: 1
+      - shape_points: 6
+        cycles: 2
+        samples: 48
+        mode: 1
+      - shape_points: 3
+        cycles: 3
+        samples: 36
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_219:
+    label: 219 乳
+    frames:
+    - '2525252501010101'
+    - '2222222222222222'
+    - 1F1F1F1F43434343
+    - 1C1C1C1C64646464
+    - 1A1A1A1A32323232
+    - '1717171700000000'
+    - '1414141464646464'
+    - '2525252501010101'
+    - '2222222222222222'
+    - 1F1F1F1F43434343
+    - 1C1C1C1C64646464
+    - 1A1A1A1A32323232
+    - '1717171700000000'
+    - '1414141464646464'
+    - '2525252501010101'
+    - '2222222222222222'
+    - 1F1F1F1F43434343
+    - 1C1C1C1C64646464
+    - 1A1A1A1A32323232
+    - '1717171700000000'
+    - '1414141464646464'
+    - 0A0A0A0A06060606
+    - 0B0B0B0B36363636
+    - 0B0B0B0B1B1B1B1B
+    - 0C0C0C0C00000000
+    - 0D0D0D0D0D0D0D0D
+    - 0E0E0E0E1B1B1B1B
+    - 0E0E0E0E28282828
+    - 0F0F0F0F36363636
+    - '1010101043434343'
+    - '1111111106060606'
+    - '1111111136363636'
+    - 121212121B1B1B1B
+    - '1313131300000000'
+    - 141414140D0D0D0D
+    - 141414141B1B1B1B
+    - '1515151528282828'
+    - '1616161636363636'
+    - '1717171743434343'
+    - '1717171706060606'
+    - '1818181836363636'
+    - 191919191B1B1B1B
+    - 1A1A1A1A00000000
+    - 1A1A1A1A0D0D0D0D
+    - 1B1B1B1B1B1B1B1B
+    - 1C1C1C1C28282828
+    - 1D1D1D1D36363636
+    - 1D1D1D1D43434343
+    - 0A0A0A0A00000000
+    - 0A0A0A0A05050505
+    - 0A0A0A0A0B0B0B0B
+    - 0A0A0A0A10101010
+    - 0A0A0A0A15151515
+    - 0A0A0A0A1A1A1A1A
+    - 0A0A0A0A25252525
+    - 0A0A0A0A2F2F2F2F
+    - 0A0A0A0A3A3A3A3A
+    - 0A0A0A0A44444444
+    - 0A0A0A0A4F4F4F4F
+    - 0A0A0A0A59595959
+    - 0A0A0A0A64646464
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-219 乳-4748398.pulse
+    source_sha256: b5b8d716e4d9105169df8ae2763b0f6d45e1711be4f5156099978bd7e0112c43
+    source_pulse: Dungeonlab+pulse:0,1,16=27,7,17,3,1/1.43-1,34.28-0,67.14-0,100.00-1,50.00-0,0.00-1,100.00-1+section+0,20,23,2,1/6.33-1,54.26-1,27.13-0,0.00-1,13.43-0,26.86-0,40.29-0,53.72-0,67.15-1+section+0,20,8,1,1/0.00-1,5.26-0,10.51-0,15.77-0,21.02-0,26.28-1,36.81-0,47.34-0,57.87-0,68.40-0,78.94-0,89.47-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 16
+      active_samples_25ms: 244
+      padding_25ms: 0
+      sections:
+      - shape_points: 7
+        cycles: 3
+        samples: 84
+        mode: 3
+      - shape_points: 9
+        cycles: 3
+        samples: 108
+        mode: 2
+      - shape_points: 13
+        cycles: 1
+        samples: 52
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_215:
+    label: 215 九浅
+    frames:
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A50505050
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-215 九浅-4686505.pulse
+    source_sha256: ef4117908d4cf2864c66c89979dd36930a30422b0195c9297de4cd7c6f782b36
+    source_pulse: Dungeonlab+pulse:6,1,8=0,11,39,1,1/0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,80.00-1,0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 6
+      assumed_rest_ms: 60
+      encoded_rest_ms: 75
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 160
+      padding_25ms: 1
+      sections:
+      - shape_points: 20
+        cycles: 2
+        samples: 160
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_205:
+    label: 205 长时间
+    frames:
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A19191919
+    - 0A0A0A0A32323232
+    - 0A0A0A0A4B4B4B4B
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A19191919
+    - 0A0A0A0A32323232
+    - 0A0A0A0A4B4B4B4B
+    - 0A0A0A0A64646464
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    - '2727272764646464'
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-205 长时间-4741296.pulse
+    source_sha256: a3e2bd3552f76a258dc6ac791e931b601d06717782d583413355e2d3ce5b38c9
+    source_pulse: Dungeonlab+pulse:0,1,16=0,34,8,1,1/100.00-1,0.00-1,0.00-0,0.00-1,50.00-0,100.00-1,0.00-1,100.00-1+section+0,20,8,1,1/0.00-1,25.00-0,50.00-0,75.00-0,100.00-1+section+29,20,8,1,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 16
+      active_samples_25ms: 160
+      padding_25ms: 0
+      sections:
+      - shape_points: 8
+        cycles: 2
+        samples: 64
+        mode: 1
+      - shape_points: 5
+        cycles: 2
+        samples: 40
+        mode: 1
+      - shape_points: 7
+        cycles: 2
+        samples: 56
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_192:
+    label: 192 惩罚
+    frames:
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-192 惩罚-4757955.pulse
+    source_sha256: c53cda2a231d724fa97b3bc5948ced6cc17769f605f37bcb45861744218f42fa
+    source_pulse: Dungeonlab+pulse:0,1,1=0,0,23,2,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 1
+      active_samples_25ms: 248
+      padding_25ms: 0
+      sections:
+      - shape_points: 62
+        cycles: 1
+        samples: 248
+        mode: 2
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_191:
+    label: 191 进
+    frames:
+    - '1010101050505050'
+    - '1010101064646464'
+    - '1010101050505050'
+    - '1010101064646464'
+    - '1010101050505050'
+    - '1010101064646464'
+    - '1010101050505050'
+    - '1010101064646464'
+    - '1010101050505050'
+    - '1010101064646464'
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A32323232
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A32323232
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A32323232
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A32323232
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-191 进-4761370.pulse
+    source_sha256: f5b8010d72adf7969a01264f5a3e954e48c6ecacfb10b713585fdd92808d4535
+    source_pulse: Dungeonlab+pulse:16,1,8=6,29,9,1,1/79.56-1,100.00-1+section+0,20,8,1,1/0.00-1,50.00-0,100.00-1+section+0,20,8,1,1/100.00-1,50.00-0,0.00-1
+    conversion_metadata:
+      source_rest_value: 16
+      assumed_rest_ms: 160
+      encoded_rest_ms: 175
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 112
+      padding_25ms: 1
+      sections:
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+      - shape_points: 3
+        cycles: 3
+        samples: 36
+        mode: 1
+      - shape_points: 3
+        cycles: 3
+        samples: 36
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_190:
+    label: 190 进
+    frames:
+    - '3434343464646464'
+    - '3434343462626262'
+    - '3434343452525252'
+    - 343434344E4E4E4E
+    - 343434345E5E5E5E
+    - '3434343464646464'
+    - '3434343464646464'
+    - '3434343462626262'
+    - '3434343452525252'
+    - 343434344E4E4E4E
+    - 343434345E5E5E5E
+    - '3434343464646464'
+    - 0A0A0A0A64646464
+    - '1414141400000000'
+    - 0A0A0A0A64646464
+    - '1414141400000000'
+    - 0A0A0A0A64646464
+    - '1414141400000000'
+    - 0A0A0A0A64646464
+    - '1414141400000000'
+    - 0A0A0A0A64646464
+    - '1414141400000000'
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-190 进-4764735.pulse
+    source_sha256: a30a3d4c061d1169fd8fd70f2685c57e91930c12b91404301b1f6376663c4c6f
+    source_pulse: Dungeonlab+pulse:0,1,8=41,64,8,1,1/100.00-1,97.57-1,82.24-1,78.10-1,94.40-1,100.00-1+section+0,20,8,3,1/100.00-1,0.00-1+section+0,20,8,1,1/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 128
+      padding_25ms: 0
+      sections:
+      - shape_points: 6
+        cycles: 2
+        samples: 48
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 3
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_189:
+    label: 189 进
+    frames:
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-189 进-4768576.pulse
+    source_sha256: 1521036c7ec6e394e851286f2e001027ae0827f1844720ac7bc474bd2429c406
+    source_pulse: Dungeonlab+pulse:0,1,8=2,20,24,1,1/100.00-1,0.00-1,98.78-1,0.00-1+section+70,20,23,1,1/100.00-1,100.00-0,100.00-0,100.00-1+section+13,20,8,1,1/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 248
+      padding_25ms: 0
+      sections:
+      - shape_points: 4
+        cycles: 7
+        samples: 112
+        mode: 1
+      - shape_points: 4
+        cycles: 6
+        samples: 96
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_188:
+    label: 188 进
+    frames:
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A58585858
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A3B3B3B3B
+    - 0A0A0A0A2B2B2B2B
+    - 0A0A0A0A36363636
+    - 0A0A0A0A64646464
+    - 0A0A0A0A2D2D2D2D
+    - 0A0A0A0A49494949
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-188 进-4754531.pulse
+    source_sha256: 129caa63d69d17303ad8bed1d46eb781d5f8c778c0d74a67faa361b44431bb5e
+    source_pulse: Dungeonlab+pulse:5,1,8=0,20,8,1,1/0.00-1,100.00-1,0.00-1,0.00-1,100.00-1,0.00-1,100.00-1,0.00-1,100.00-1,0.00-1,100.00-1,0.00-1,100.00-1,0.00-1,100.00-1+section+0,20,8,1,1/100.00-1,87.83-0,75.67-1,59.49-0,43.31-1,53.77-1,100.00-1,45.26-1,72.63-0,100.00-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 5
+      assumed_rest_ms: 50
+      encoded_rest_ms: 50
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 100
+      padding_25ms: 2
+      sections:
+      - shape_points: 15
+        cycles: 1
+        samples: 60
+        mode: 1
+      - shape_points: 10
+        cycles: 1
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_186:
+    label: 186 奶
+    frames:
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A33333333
+    - 0A0A0A0A02020202
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A33333333
+    - 0A0A0A0A02020202
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-186 奶-4772495.pulse
+    source_sha256: 137e48acbe3aa639d34dbf2371b2132f103c7627ef130b5672da745134e60dd6
+    source_pulse: Dungeonlab+pulse:0,1,8=0,34,8,1,1/100.00-1,0.00-1,100.00-1,100.00-0,100.00-0,100.00-1,51.20-0,2.40-1+section+0,20,8,1,1/100.00-1,76.16-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 104
+      padding_25ms: 0
+      sections:
+      - shape_points: 8
+        cycles: 2
+        samples: 64
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_184:
+    label: 184 高频
+    frames:
+    - 0A0A0A0A64646464
+    - 0A0A0A0A5A5A5A5A
+    - 0A0A0A0A50505050
+    - 0A0A0A0A5A5A5A5A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A5A5A5A5A
+    - 0A0A0A0A50505050
+    - 0A0A0A0A5A5A5A5A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A5A5A5A5A
+    - 0A0A0A0A50505050
+    - 0A0A0A0A5A5A5A5A
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-184 高频-4776741.pulse
+    source_sha256: 3b59290145c841104c8e32aeec9dc4ada547bebb5a2410b5847d400a274ae668
+    source_pulse: Dungeonlab+pulse:0,1,1=0,5,68,1,1/100.00-1,90.00-0,80.00-1,90.00-1,100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1+section+0,83,68,2,0/0.00-1,84.49-1,0.00-1,100.00-1,100.00-0,100.00-1,0.00-1,0.00-0,0.00-0,0.00-1,100.00-1,100.00-0,100.00-1,0.00-1,0.00-0,0.00-0,0.00-0,0.00-1,100.00-1,100.00-0,100.00-1,0.00-1,0.00-0,0.00-1,100.00-1,100.00-0,100.00-1,66.67-0,33.33-0,0.00-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 1
+      active_samples_25ms: 300
+      padding_25ms: 0
+      sections:
+      - shape_points: 25
+        cycles: 3
+        samples: 300
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_180:
+    label: 180 间断
+    frames:
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    - '7474747464646464'
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-180 间断-4780413.pulse
+    source_sha256: 04cd17b27c917b58214503e6d8c31ada25afe1052a9c5f07da7485b58b7b183f
+    source_pulse: Dungeonlab+pulse:0,1,1=67,23,0,1,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1+section+0,57,0,2,0/35.40-1,100.00-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 1
+      active_samples_25ms: 40
+      padding_25ms: 0
+      sections:
+      - shape_points: 10
+        cycles: 1
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_176:
+    label: '176'
+    frames:
+    - '3838383864646464'
+    - '3636363664646464'
+    - '3434343464646464'
+    - '3333333364646464'
+    - '3131313164646464'
+    - 2F2F2F2F64646464
+    - 2D2D2D2D64646464
+    - 2C2C2C2C64646464
+    - 2A2A2A2A64646464
+    - '2828282864646464'
+    - '2626262664646464'
+    - '2525252564646464'
+    - '2323232364646464'
+    - '2121212164646464'
+    - 1F1F1F1F64646464
+    - 1E1E1E1E64646464
+    - 1C1C1C1C64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - '3131313164646464'
+    - '3030303064646464'
+    - 2F2F2F2F64646464
+    - 2D2D2D2D64646464
+    - 2C2C2C2C64646464
+    - 2B2B2B2B64646464
+    - 2A2A2A2A64646464
+    - '2929292964646464'
+    - '2828282864646464'
+    - '2626262664646464'
+    - '2525252564646464'
+    - '2424242464646464'
+    - '2323232364646464'
+    - '2222222264646464'
+    - '2020202064646464'
+    - 1F1F1F1F64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-176-4784525.pulse
+    source_sha256: 4a1858147fa02d9ecbf4766826f074e61cdd0151ff2ec2a447144955742d9591
+    source_pulse: Dungeonlab+pulse:47,1,16=43,16,11,2,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1+section+0,20,4,1,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1+section+39,20,15,2,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 47
+      assumed_rest_ms: 470
+      encoded_rest_ms: 475
+      speed: 1
+      frequency_balance_v2: 16
+      active_samples_25ms: 208
+      padding_25ms: 1
+      sections:
+      - shape_points: 17
+        cycles: 1
+        samples: 68
+        mode: 2
+      - shape_points: 19
+        cycles: 1
+        samples: 76
+        mode: 1
+      - shape_points: 16
+        cycles: 1
+        samples: 64
+        mode: 2
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_175:
+    label: 175 爬坡
+    frames:
+    - 0A0A0A0A00000000
+    - 0B0B0B0B19191919
+    - 0B0B0B0B32323232
+    - 0C0C0C0C4B4B4B4B
+    - 0C0C0C0C64646464
+    - 0D0D0D0D64646464
+    - 0D0D0D0D64646464
+    - 0E0E0E0E64646464
+    - 0E0E0E0E64646464
+    - 0F0F0F0F64646464
+    - 0A0A0A0A00000000
+    - 0B0B0B0B19191919
+    - 0B0B0B0B32323232
+    - 0C0C0C0C4B4B4B4B
+    - 0C0C0C0C64646464
+    - 0D0D0D0D64646464
+    - 0D0D0D0D64646464
+    - 0E0E0E0E64646464
+    - 0E0E0E0E64646464
+    - 0F0F0F0F64646464
+    - 0A0A0A0A00000000
+    - 0B0B0B0B19191919
+    - 0B0B0B0B32323232
+    - 0C0C0C0C4B4B4B4B
+    - 0C0C0C0C64646464
+    - 0D0D0D0D64646464
+    - 0D0D0D0D64646464
+    - 0E0E0E0E64646464
+    - 0E0E0E0E64646464
+    - 0F0F0F0F64646464
+    - 0A0A0A0A51515151
+    - 0A0A0A0A12121212
+    - 0A0A0A0A51515151
+    - 0A0A0A0A12121212
+    - 0A0A0A0A51515151
+    - 0A0A0A0A12121212
+    - 0A0A0A0A51515151
+    - 0A0A0A0A12121212
+    - 0A0A0A0A51515151
+    - 0A0A0A0A12121212
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-175 爬坡-4787762.pulse
+    source_sha256: f48d2861933f58823e115e45392c6c2914178a0f84246e30ba5b5088d440881f
+    source_pulse: Dungeonlab+pulse:5,1,8=0,5,20,3,1/0.00-1,25.00-0,50.00-0,75.00-0,100.00-1,100.00-1,100.00-1,100.00-1,100.00-1,100.00-1+section+0,20,9,1,1/81.25-1,17.50-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 5
+      assumed_rest_ms: 50
+      encoded_rest_ms: 50
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 160
+      padding_25ms: 2
+      sections:
+      - shape_points: 10
+        cycles: 3
+        samples: 120
+        mode: 3
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_173:
+    label: 173 笋尖
+    frames:
+    - 0A0A0A0A18182B2B
+    - 0A0A0A0A3E3E5151
+    - 0A0A0A0A64641818
+    - 0A0A0A0A2B2B3E3E
+    - 0A0A0A0A51516464
+    - 0A0A0A0A18182B2B
+    - 0A0A0A0A3E3E5151
+    - 0A0A0A0A64641818
+    - 0A0A0A0A2B2B3E3E
+    - 0A0A0A0A51516464
+    - 0A0A0A0A18182B2B
+    - 0A0A0A0A3E3E5151
+    - 0A0A0A0A64641818
+    - 0A0A0A0A2B2B3E3E
+    - 0A0A0A0A51516464
+    - 0A0A0A0A18182B2B
+    - 0A0A0A0A3E3E5151
+    - 0A0A0A0A64641818
+    - 0A0A0A0A2B2B3E3E
+    - 0A0A0A0A51516464
+    - 0A0A0A0A18182B2B
+    - 0A0A0A0A3E3E5151
+    - 0A0A0A0A64641818
+    - 0A0A0A0A2B2B3E3E
+    - 0A0A0A0A51516464
+    - 0A0A0A0A18182B2B
+    - 0A0A0A0A3E3E5151
+    - 0A0A0A0A64641818
+    - 0A0A0A0A2B2B3E3E
+    - 0A0A0A0A51516464
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-173 笋尖-4795119.pulse
+    source_sha256: 6f281598cd25d824bece104f7d17ebf4f1d0a18d85526ccd4a99daebc5642029
+    source_pulse: Dungeonlab+pulse:0,2,1=0,45,29,1,1/24.05-1,43.05-0,62.00-0,81.00-0,100.00-1+section+0,20,8,1,0/0.00-1,100.00-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 2
+      frequency_balance_v2: 1
+      active_samples_25ms: 120
+      padding_25ms: 0
+      sections:
+      - shape_points: 5
+        cycles: 12
+        samples: 120
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - speed_duration_relationship
+  import_pulse_167:
+    label: 167 自定40
+    frames:
+    - 0B0B0B0B64646464
+    - 0B0B0B0B15151515
+    - 0B0B0B0B64646464
+    - 0B0B0B0B64646464
+    - 0B0B0B0B26262626
+    - 0B0B0B0B64646464
+    - '1414141464646464'
+    - '1414141432323232'
+    - '1414141400000000'
+    - '1414141432323232'
+    - '1414141464646464'
+    - '1414141464646464'
+    - '1414141432323232'
+    - '1414141400000000'
+    - '1414141432323232'
+    - '1414141464646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-167 自定40-4798364.pulse
+    source_sha256: 7d0707e125bd7e4e51243bc0b0ce97c7c84aa48a9d4b828a38432c7f1fd742db
+    source_pulse: Dungeonlab+pulse:0,1,3=1,20,4,1,1/100.00-1,20.75-1,100.00-1,100.00-1,38.45-1,100.00-1+section+10,20,8,1,1/100.00-1,50.00-0,0.00-1,50.00-0,100.00-1+section+15,20,8,1,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 3
+      active_samples_25ms: 112
+      padding_25ms: 0
+      sections:
+      - shape_points: 6
+        cycles: 1
+        samples: 24
+        mode: 1
+      - shape_points: 5
+        cycles: 2
+        samples: 40
+        mode: 1
+      - shape_points: 6
+        cycles: 2
+        samples: 48
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_166:
+    label: 166 自定39
+    frames:
+    - 0B0B0B0B64646464
+    - 0B0B0B0B64646464
+    - 0B0B0B0B64646464
+    - 0B0B0B0B64646464
+    - 0B0B0B0B64646464
+    - 0B0B0B0B64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 1F1F1F1F64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    - 2E2E2E2E64646464
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-166 自定39-4801854.pulse
+    source_sha256: e6496f9de51ded303b56667e86c77aa20b3ae02025b10d62bb2372aa284ee556
+    source_pulse: Dungeonlab+pulse:0,1,16=1,20,4,1,1/100.00-1,100.00-0,100.00-1+section+21,20,8,1,1/100.00-1,100.00-0,100.00-0,100.00-0,100.00-1+section+36,20,8,1,1/100.00-1,100.00-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 16
+      active_samples_25ms: 100
+      padding_25ms: 0
+      sections:
+      - shape_points: 3
+        cycles: 2
+        samples: 24
+        mode: 1
+      - shape_points: 5
+        cycles: 2
+        samples: 40
+        mode: 1
+      - shape_points: 3
+        cycles: 3
+        samples: 36
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_165:
+    label: 165 爬坡
+    frames:
+    - 0A0A0A0A00000000
+    - 0A0A0A0A21212121
+    - 0A0A0A0A43434343
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A21212121
+    - 0A0A0A0A43434343
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A53535353
+    - 0A0A0A0A41414141
+    - 0A0A0A0A30303030
+    - 0A0A0A0A1E1E1E1E
+    - 0A0A0A0A64646464
+    - 0A0A0A0A53535353
+    - 0A0A0A0A41414141
+    - 0A0A0A0A30303030
+    - 0A0A0A0A1E1E1E1E
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-165 爬坡-4806251.pulse
+    source_sha256: 23c108c87f119265b2deb5f7154807febababfc580b389c001b27e50c3608bcb
+    source_pulse: Dungeonlab+pulse:35,1,8=0,20,4,1,1/0.05-1,33.35-0,66.70-0,100.00-1+section+0,20,8,1,1/100.00-1,82.55-0,65.10-0,47.65-0,30.15-1+section+0,20,8,1,1/100.00-1,100.00-0,100.00-1
+    conversion_metadata:
+      source_rest_value: 35
+      assumed_rest_ms: 350
+      encoded_rest_ms: 350
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 108
+      padding_25ms: 2
+      sections:
+      - shape_points: 4
+        cycles: 2
+        samples: 32
+        mode: 1
+      - shape_points: 5
+        cycles: 2
+        samples: 40
+        mode: 1
+      - shape_points: 3
+        cycles: 3
+        samples: 36
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_161:
+    label: 161 间断
+    frames:
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 0C0C0C0C64646464
+    - 0C0C0C0C00000000
+    - 0C0C0C0C63636363
+    - 0C0C0C0C00000000
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - 7F7F7F7F64646464
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    - '1717171700000000'
+    - '1717171764646464'
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-161 间断-4809875.pulse
+    source_sha256: 9179ccf6b95cf28e1a3b76f5335be3b0f22353c757a77edcfbfa80227cf2d5e1
+    source_pulse: Dungeonlab+pulse:0,1,8=2,20,24,1,1/100.00-1,0.00-1,98.80-1,0.00-1+section+70,20,23,1,1/100.00-1,100.00-0,100.00-0,100.00-1+section+13,20,8,1,1/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 248
+      padding_25ms: 0
+      sections:
+      - shape_points: 4
+        cycles: 7
+        samples: 112
+        mode: 1
+      - shape_points: 4
+        cycles: 6
+        samples: 96
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+  import_pulse_156:
+    label: 156 自定29
+    frames:
+    - 0A0A0A0A64646464
+    - 0A0A0A0A61616161
+    - 0A0A0A0A5D5D5D5D
+    - 0A0A0A0A5A5A5A5A
+    - 0A0A0A0A57575757
+    - 0A0A0A0A53535353
     - 0A0A0A0A50505050
     - 0A0A0A0A64646464
     - 0A0A0A0A64646464
     - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
+    - '1919191964646464'
     - 0A0A0A0A00000000
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-156 自定29-4813107.pulse
+    source_sha256: 2af9d672a77cba34512e1002862e479bfab87125fb237bfe4c0d152da6b5ee23
+    source_pulse: Dungeonlab+pulse:5,1,16=0,16,3,1,1/100.00-1,96.65-0,93.35-0,90.00-0,86.70-0,83.35-0,80.05-1,100.00-1+section+0,20,3,1,1/100.00-1,100.00-0,100.00-1,100.00-1+section+15,20,8,1,1/100.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 5
+      assumed_rest_ms: 50
+      encoded_rest_ms: 50
+      speed: 1
+      frequency_balance_v2: 16
+      active_samples_25ms: 88
+      padding_25ms: 2
+      sections:
+      - shape_points: 8
+        cycles: 1
+        samples: 32
+        mode: 1
+      - shape_points: 4
+        cycles: 1
+        samples: 16
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+    - rest_unit
+    - rest_placement
+  import_pulse_133:
+    label: 133 自定义6
+    frames:
+    - 0A0A0A0A64646464
     - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A33333333
+    - 0A0A0A0A02020202
+    - 0A0A0A0A64646464
     - 0A0A0A0A00000000
-    - 0A0A0A0A00000000
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A64646464
+    - 0A0A0A0A33333333
+    - 0A0A0A0A02020202
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    - 0A0A0A0A64646464
+    - 0A0A0A0A4C4C4C4C
+    import_group: pulse-trial-20260911-batch24-v1
+    app_semantics_verified: false
+    source_path: C:\Users\gzhel\Downloads\pulse-133 自定义6-4816893.pulse
+    source_sha256: 6190fe6b0790fdaba0d316dc811f62532439e9b9e8f6d609aff459cefb87dbf8
+    source_pulse: Dungeonlab+pulse:0,1,8=0,34,8,1,1/100.00-1,0.00-1,100.00-1,100.00-0,100.00-0,100.00-1,51.20-0,2.40-1+section+0,20,8,1,1/100.00-1,76.15-1+section+0,20,8,1,0/0.00-1,100.00-1
+    conversion_metadata:
+      source_rest_value: 0
+      assumed_rest_ms: 0
+      encoded_rest_ms: 0
+      speed: 1
+      frequency_balance_v2: 8
+      active_samples_25ms: 104
+      padding_25ms: 0
+      sections:
+      - shape_points: 8
+        cycles: 2
+        samples: 64
+        mode: 1
+      - shape_points: 2
+        cycles: 5
+        samples: 40
+        mode: 1
+    unverified_fields:
+    - frequency_table
+    - frequency_modes
+    - duration_rounding
+    - balance
+import_groups:
+  pulse-trial-20260911-batch24-v1:
+    category: 试算导入组
+    app_semantics_verified: false
+    assumptions:
+      rest: Global rest value / 100 seconds, once after all enabled sections; rounded
+        up to a 25 ms sample, then the complete cycle is padded with silence to 100
+        ms packets.
+      speed: Point interval is 100 ms / speed; section nominal wall-clock duration
+        remains (duration_index + 1) * 100 ms, rounded up to complete shape cycles.
+      frequency: 84-entry frequency table; modes 1-4 and V3 piecewise compression
+        follow the reference parser.
+      amplitude: Round source 0..100 percentages to nearest integer (ties up); do
+        not change channel strength.
+      balance: Retain frequency_balance as source metadata; no V3 frame transformation
+        is applied.
+      status: User-authorized trial interpretation; App playback semantics have not
+        been verified.
+    validation:
+      files: 24
+      frames: 903
+      rest_or_speed_assumption_items: 10
+      format_range_timing_checks_passed: true
+    names:
+    - 174 间断
+    - 226 乳
+    - 224 腹
+    - 220 乳
+    - 219 乳
+    - 215 九浅
+    - 205 长时间
+    - 192 惩罚
+    - 191 进
+    - 190 进
+    - 189 进
+    - 188 进
+    - 186 奶
+    - 184 高频
+    - 180 间断
+    - '176'
+    - 175 爬坡
+    - 173 笋尖
+    - 167 自定40
+    - 166 自定39
+    - 165 爬坡
+    - 161 间断
+    - 156 自定29
+    - 133 自定义6

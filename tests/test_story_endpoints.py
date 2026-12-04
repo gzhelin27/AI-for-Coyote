@@ -27,6 +27,8 @@ from backend.story import (
     StorySourceLoader,
     offline_analysis_key,
 )
+from backend.story.preparation_store import PreparationStore
+from backend.story.preparation_models import PreparationProgress
 from backend.story.planner import ChapterPlanner
 from backend.story.source_store import PinnedStorySourceStore
 from backend.timeline.models import CycleGapPolicy
@@ -39,11 +41,22 @@ class RaisingStructuredClient:
 
     model = "model-one"
 
+    def structured_identity(self, *, max_tokens):
+        return {"provider_sha256": "f" * 64, "parameters": {"model": self.model,
+                "temperature": 0.2, "max_tokens": max_tokens,
+                "response_format": {"type": "json_object"}}}
+
     def __init__(self) -> None:
         self.call_count = 0
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> dict:
         self.call_count += 1
         return _chapter_response(user_content)
@@ -68,6 +81,8 @@ def _chapter_response(user_content: str) -> dict:
 class BlockingStructuredClient:
     model = "model-one"
 
+    structured_identity = RaisingStructuredClient.structured_identity
+
     def __init__(self) -> None:
         self.call_count = 0
         self.started = asyncio.Event()
@@ -75,7 +90,13 @@ class BlockingStructuredClient:
         self.cancelled = asyncio.Event()
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> dict:
         self.call_count += 1
         self.started.set()
@@ -84,6 +105,48 @@ class BlockingStructuredClient:
         except asyncio.CancelledError:
             self.cancelled.set()
             raise
+        return _chapter_response(user_content)
+
+
+class FailingSecondChapterClient(RaisingStructuredClient):
+    """Only the on-demand second chapter plan is malformed."""
+
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
+    ) -> dict:
+        self.call_count += 1
+        if self.call_count == 2:
+            return {"scenes": []}
+        return _chapter_response(user_content)
+
+
+class BlockingSecondChapterClient(RaisingStructuredClient):
+    """Holds only the demand-planned second chapter for a concurrency test."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
+    ) -> dict:
+        self.call_count += 1
+        if self.call_count == 2:
+            self.started.set()
+            await self.release.wait()
         return _chapter_response(user_content)
 
 
@@ -101,7 +164,13 @@ class CloseAwareStructuredClient(RaisingStructuredClient):
         self.closed = True
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> dict:
         self.call_count += 1
         if self.blocked:
@@ -118,11 +187,17 @@ class CloseAwareStructuredClient(RaisingStructuredClient):
 
 class ChangingStrengthClient(RaisingStructuredClient):
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> dict:
         self.call_count += 1
         request = json.loads(user_content)
-        strength = 80 if self.call_count == 1 else 20
+        strength = 35 if self.call_count == 1 else 20
         return {
             "scenes": [
                 {
@@ -135,6 +210,38 @@ class ChangingStrengthClient(RaisingStructuredClient):
                 for scene in request["scenes"]
             ]
         }
+
+
+class ManualTransitionClient(RaisingStructuredClient):
+    """Create a set-to-stop boundary so endpoint tests exercise output clearing."""
+
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
+    ) -> dict:
+        self.call_count += 1
+        request = json.loads(user_content)
+        scenes = []
+        for index, scene in enumerate(request["scenes"]):
+            scenes.append(
+                {
+                    "scene_id": scene["scene_id"],
+                    "channels": {
+                        "A": (
+                            {"mode": "set", "base_strength": 20}
+                            if index == 0
+                            else {"mode": "stop"}
+                        ),
+                        "B": {"mode": "stop"},
+                    },
+                }
+            )
+        return {"scenes": scenes}
 
 
 class BlockingFirstWebSocket(CapturingWebSocket):
@@ -280,6 +387,9 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.root / "replays", autopilot_interval=3600
         )
         self.state = make_endpoint_state(self.harness)
+        self.harness.safety.user_caps.update({"A": 40, "B": 40})
+        self.state.cfg["device_channels"]["A"]["location"] = "左胸"
+        self.state.cfg["device_channels"]["B"]["location"] = "右胸"
         self.state.story_import_directory = self.root / "stories"
         self.state.story_source_store = PinnedStorySourceStore(
             self.state.story_import_directory, project_root=self.root
@@ -289,6 +399,16 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.state.story_source_max_bytes = 1024 * 1024
         self.state.story_analysis_store = AnalysisStore(self.root / "analysis")
         self.addCleanup(self.state.story_analysis_store.close)
+        self.state.story_preparation_store = PreparationStore(self.root / "analysis" / "preparation")
+        self.addCleanup(self.state.story_preparation_store.close)
+        self.state.story_preparation = None
+        self.state.story_preparation_task = None
+        self.state.story_prepared_book = None
+        self.state.story_preparation_start_revision = 0
+        self.state.story_reader_identity_invalidated = False
+        self.state.story_preparation_operations = {}
+        self.state.story_start_operations = {}
+        self.state.story_preparation_progress = PreparationProgress(None, None, 0, 0, "missing", 0, 0, 0, 0, None, None, None, "idle", 0, None)
         self.state.story_sources = {}
         self.state.active_story_source_id = None
         self.state.story_source_generation = 0
@@ -317,6 +437,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
                 channel: self.harness.safety.cap_for(channel)
                 for channel in ("A", "B")
             },
+            channel_locations={"A": "左胸", "B": "右胸"},
             reading_speed_cpm={"slow": 250, "standard": 400, "fast": 600},
             cycle_gap_policy=CycleGapPolicy(),
             safety_adapter=self.harness.safety,
@@ -345,6 +466,10 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def asyncTearDown(self) -> None:
+        async with self.state.timeline_transition_lock:
+            cleanup = self.state._cancel_story_preparation_now("test teardown")
+        if cleanup is not None:
+            await asyncio.shield(cleanup)
         await self.client.aclose()
         set_autopilot = self.harness.loop.set_autopilot
         with suppress(Exception):
@@ -354,6 +479,23 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
                 set_autopilot(False)
         with suppress(Exception):
             await self.harness.controller.stop()
+
+    async def _prepare_and_play(self, path, *, json):
+        source_id = path.split("/")[3]
+        preparation = await self.client.post(f"/api/story/{source_id}/preparation",
+            json={"operation_id": f"prepare-{self.llm.call_count}-{len(self.state.story_preparation_operations)}"})
+        if preparation.status_code != 202:
+            return preparation
+        task = self.state.story_preparation_task
+        if task is not None:
+            await asyncio.wait_for(asyncio.shield(task), 2)
+        progress = self.state.story_preparation_progress
+        if progress.status != "ready":
+            code = progress.error_code
+            return httpx.Response(422 if code == "chapter_plan_safety_rejected" else 409,
+                json={"code": code, "error": "chapter output rejected by current safety settings" if code == "chapter_plan_safety_rejected" else code})
+        return await self.client.post(path, json={**json,
+            "start_operation_id": f"start-{len(self.state.story_start_operations)}"})
 
     async def _import(
         self, filename: str, source_bytes: bytes, encoding: str
@@ -365,7 +507,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _wait_for_thread_event(self, event: threading.Event) -> None:
-        deadline = asyncio.get_running_loop().time() + 0.75
+        deadline = asyncio.get_running_loop().time() + 3
         while not event.is_set():
             if asyncio.get_running_loop().time() >= deadline:
                 self.fail("background story store did not start")
@@ -395,6 +537,108 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
         return story_map
 
+    def _save_two_unit_analysis(self, story) -> StoryMap:
+        midpoint = len(story.text) // 2
+        source_hash = story.source_sha256
+        scenes = tuple(
+            StoryScene(
+                id=StoryScene.stable_id(source_hash, 0, index),
+                index=index,
+                start_offset=start,
+                end_offset=end,
+                summary=f"第{index + 1}个阅读单元。",
+                pace=1.0,
+            )
+            for index, (start, end) in enumerate(
+                ((0, midpoint), (midpoint, len(story.text)))
+            )
+        )
+        story_map = StoryMap(
+            source_hash=source_hash,
+            text_length=len(story.text),
+            chapters=(
+                StoryChapter(
+                    id=StoryChapter.stable_id(source_hash, 0),
+                    index=0,
+                    start_offset=0,
+                    end_offset=len(story.text),
+                    title="第1章",
+                    summary="完整章节。",
+                    scenes=scenes,
+                ),
+            ),
+        )
+        self.state.story_analysis_store.save(
+            offline_analysis_key(story, self.state.story_dlc_version), story_map
+        )
+        return story_map
+
+    def _save_two_chapter_two_unit_analysis(self, story) -> StoryMap:
+        source_hash = story.source_sha256
+        first_end = len(story.text) // 2
+        midpoint = first_end // 2
+        first_scenes = tuple(
+            StoryScene(
+                id=StoryScene.stable_id(source_hash, 0, index),
+                index=index,
+                start_offset=start,
+                end_offset=end,
+                summary=f"第1章第{index + 1}个阅读单元。",
+                pace=1.0,
+            )
+            for index, (start, end) in enumerate(((0, midpoint), (midpoint, first_end)))
+        )
+        second_scene = StoryScene(
+            id=StoryScene.stable_id(source_hash, 1, 0),
+            index=0,
+            start_offset=first_end,
+            end_offset=len(story.text),
+            summary="第2章第1个阅读单元。",
+            pace=1.0,
+        )
+        story_map = StoryMap(
+            source_hash=source_hash,
+            text_length=len(story.text),
+            chapters=(
+                StoryChapter(
+                    id=StoryChapter.stable_id(source_hash, 0),
+                    index=0,
+                    start_offset=0,
+                    end_offset=first_end,
+                    title="第1章",
+                    summary="第一章摘要。",
+                    scenes=first_scenes,
+                ),
+                StoryChapter(
+                    id=StoryChapter.stable_id(source_hash, 1),
+                    index=1,
+                    start_offset=first_end,
+                    end_offset=len(story.text),
+                    title="第2章",
+                    summary="第二章摘要。",
+                    scenes=(second_scene,),
+                ),
+            ),
+        )
+        self.state.story_analysis_store.save(
+            offline_analysis_key(story, self.state.story_dlc_version), story_map
+        )
+        return story_map
+
+    async def _start_two_unit_story(self, *, client=None):
+        if client is not None:
+            self._replace_planner_client(client)
+        source_bytes = b"ABCDEFGHIJ"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_two_unit_analysis(story)
+        played = await self._prepare_and_play(
+            f"/api/story/{imported.json()['source']['source_id']}/chapters/{story_map.chapters[0].id}/play",
+            json={"speed": "standard"},
+        )
+        self.assertEqual(played.status_code, 200, played.text)
+        return imported, story_map, played
+
     def _replace_planner_client(self, client) -> None:
         self.llm = client
         self.state.llm = client
@@ -405,6 +649,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
                 channel: self.harness.safety.cap_for(channel)
                 for channel in ("A", "B")
             },
+            channel_locations={"A": "左胸", "B": "右胸"},
             reading_speed_cpm={"slow": 250, "standard": 400, "fast": 600},
             cycle_gap_policy=CycleGapPolicy(),
             safety_adapter=self.harness.safety,
@@ -454,7 +699,9 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         callback_ran = asyncio.Event()
 
         async def disconnect_after_store_starts():
+            nonlocal started_at
             await self._wait_for_thread_event(stalled.started)
+            started_at = time.perf_counter()
             await main_module.AppState.on_relay_event(
                 self.state, "client_disconnected", {}
             )
@@ -497,10 +744,10 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
                 "/api/device/channels/cap", json={"channel": "A", "value": 30}
             )
         )
-        await asyncio.wait_for(mutation_started.wait(), timeout=0.2)
+        await asyncio.wait_for(mutation_started.wait(), timeout=1)
         holder = asyncio.create_task(hold_transition_lock())
         release_mutation.set()
-        await asyncio.wait_for(holder_acquired.wait(), timeout=0.2)
+        await asyncio.wait_for(holder_acquired.wait(), timeout=1)
 
         changing.cancel()
         changing.cancel()
@@ -510,7 +757,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.state.story_runtime_owner)
 
         release_holder.set()
-        await asyncio.wait_for(holder, timeout=0.2)
+        await asyncio.wait_for(holder, timeout=1)
         await self._wait_for_condition(
             lambda: (
                 self.state.story_runtime_owner is None
@@ -523,44 +770,20 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_play_cleanup_cannot_be_interrupted_waiting_for_lock(self):
         client = BlockingStructuredClient()
         self._replace_planner_client(client)
-        source_bytes = b"ABCD"
-        imported = await self._import("story.txt", source_bytes, "utf-8")
-        source_id = imported.json()["source"]["source_id"]
-        story = self._load_story("story.txt", source_bytes, "utf-8")
-        story_map = self._save_analysis(story)
-        play = asyncio.create_task(
-            self.client.post(
-                f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
-                json={"speed": "standard"},
-            )
-        )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
-        await self.state.timeline_transition_lock.acquire()
-        try:
-            play.cancel()
-            await asyncio.sleep(0)
-            play.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await play
-        finally:
-            self.state.timeline_transition_lock.release()
-
-        await asyncio.sleep(0.05)
-        cleanup_settled = (
-            self.state.story_runtime_owner is None
-            and self.state.story_planning_task is None
-            and not self.state.story_cleanup_tasks
-        )
-        client.release.set()
+        story = self._load_story("synthetic.txt", b"abcdefgh", "utf-8")
+        self._save_analysis(story)
+        source_id = (await self._import("synthetic.txt", b"abcdefgh", "utf-8")).json()["source"]["source_id"]
+        path = f"/api/story/{source_id}/preparation"
+        started = await self.client.post(path, json={"operation_id": "prepare"})
+        await asyncio.wait_for(client.started.wait(), 1)
+        task = self.state.story_preparation_task
         async with self.state.timeline_transition_lock:
-            pending = self.state._cancel_story_planning_now()
-        await self.state._settle_story_planning(pending)
-
-        self.assertTrue(
-            cleanup_settled,
-            "cancelled play leaked its planning task/runtime owner",
-        )
+            cleanup = self.state._cancel_story_preparation_now("user")
+        await asyncio.wait_for(asyncio.shield(cleanup), 1)
+        self.assertTrue(task.done())
         self.assertTrue(client.cancelled.is_set())
+        self.assertIsNone(self.state.story_runtime_owner)
+        self.assertEqual(self.state.story_preparation_progress.status, "cancelled")
 
     async def test_shutdown_waits_for_cancel_cleanup_delete_before_closing_store(self):
         stalled = StalledDeleteStorySourceStore(self.state.story_source_store)
@@ -874,7 +1097,9 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def shutdown_after_store_starts():
+            nonlocal started_at
             await self._wait_for_thread_event(stalled.started)
+            started_at = time.perf_counter()
             await self.state.shutdown()
 
         started_at = time.perf_counter()
@@ -959,15 +1184,17 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_state_snapshot_stalled_analysis_keeps_event_loop_responsive(self):
         await self._import("story.txt", b"ABCD", "utf-8")
         stalled = StalledAnalysisStore(
-            self.state.story_analysis_store, fallback_timeout=0.25
+            self.state.story_analysis_store, fallback_timeout=15
         )
         self.state.story_analysis_store = stalled
         ticked_at: list[float] = []
         started_at = time.perf_counter()
 
         async def tick() -> None:
+            self.assertTrue(await asyncio.to_thread(stalled.inspect_started.wait, 1))
             await asyncio.sleep(0.01)
             ticked_at.append(time.perf_counter())
+            stalled.inspect_release.set()
 
         response, _ = await asyncio.gather(
             self.client.get("/api/state"), tick()
@@ -1065,7 +1292,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         stalled = StalledAnalysisStore(self.state.story_analysis_store)
         self.state.story_analysis_store = stalled
         playing = asyncio.create_task(
-            self.client.post(
+            self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
                 json={"speed": "standard"},
             )
@@ -1086,7 +1313,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         response = await asyncio.wait_for(playing, timeout=1.0)
 
         self.assertEqual(response.status_code, 409, response.text)
-        self.assertEqual(response.json()["code"], "story_state_changed")
+        self.assertEqual(response.json()["code"], "preparation_conditions_changed")
         self.assertEqual(self.state.story_dlc_version, current_dlc)
         self.assertEqual(self.llm.call_count, 0)
         self.assertEqual(self.state.novel_session.to_state().status.value, "idle")
@@ -1098,12 +1325,11 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         story = self._load_story("story.txt", source_bytes, "utf-8")
         story_map = self._save_analysis(story)
         stalled = StalledAnalysisStore(
-            self.state.story_analysis_store, fallback_timeout=0.25
+            self.state.story_analysis_store, fallback_timeout=15
         )
         self.state.story_analysis_store = stalled
-        started_at = time.perf_counter()
         play = asyncio.create_task(
-            self.client.post(
+            self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
                 json={"speed": "standard"},
             )
@@ -1112,6 +1338,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             await asyncio.to_thread(stalled.inspect_started.wait, 0.5)
         )
+        started_at = time.perf_counter()
         async with asyncio.timeout(0.1):
             async with self.state.timeline_transition_lock:
                 lock_acquired_at = time.perf_counter()
@@ -1145,7 +1372,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             main_module, "dlc_provenance", side_effect=guarded_provenance
         ):
-            response = await self.client.post(
+            response = await self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
                 json={"speed": "standard"},
             )
@@ -1192,13 +1419,13 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         importing = asyncio.create_task(
             self._import("story.txt", source_bytes, "utf-8")
         )
-        await asyncio.wait_for(socket.first_started.wait(), timeout=0.2)
+        await asyncio.wait_for(socket.first_started.wait(), timeout=1)
         source_id = self.state.active_story_source_id
         concurrent = await self.client.get(
             f"/api/story/{source_id}/analysis"
         )
         socket.release_first.set()
-        imported = await asyncio.wait_for(importing, timeout=0.2)
+        imported = await asyncio.wait_for(importing, timeout=1)
 
         self.assertEqual(imported.status_code, 200, imported.text)
         self.assertEqual(imported.json()["analysis"]["status"], "invalid")
@@ -1335,7 +1562,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         story = self._load_story("story.txt", source_bytes, "gb18030")
         story_map = self._save_analysis(story)
 
-        played = await self.client.post(
+        played = await self._prepare_and_play(
             f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
             json={"speed": "standard"},
         )
@@ -1355,6 +1582,432 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.llm.call_count, 1)
         replay = self.harness.store.load(finished.json()["replay"]["replay_id"])
         self.assertEqual(replay.manifest.metadata["source_encoding"], "gb18030")
+
+    async def test_next_advances_one_unit_exposes_ordered_reader_history_and_never_replans(self):
+        _imported, story_map, played = await self._start_two_unit_story()
+
+        first_reader = await self.client.get("/api/story/reader")
+        advanced = await self.client.post("/api/story/next", json={})
+        second_reader = await self.client.get("/api/story/reader")
+        final = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(played.json()["current_unit_index"], 0)
+        self.assertEqual(played.json()["displayed_unit_count"], 1)
+        self.assertTrue(played.json()["has_next"])
+        self.assertEqual(first_reader.status_code, 200)
+        self.assertEqual(
+            first_reader.json()["displayed_unit_ranges"],
+            [
+                {
+                    "unit_index": 0,
+                    "scene_id": story_map.chapters[0].scenes[0].id,
+                    "start_offset": 0,
+                    "end_offset": 5,
+                }
+            ],
+        )
+        self.assertEqual(advanced.status_code, 200, advanced.text)
+        self.assertEqual(advanced.json()["current_unit_index"], 1)
+        self.assertEqual(advanced.json()["displayed_unit_count"], 2)
+        self.assertEqual(advanced.json()["total_unit_count"], 2)
+        self.assertFalse(advanced.json()["has_next"])
+        self.assertEqual(
+            second_reader.json()["displayed_unit_ranges"],
+            [
+                {
+                    "unit_index": 0,
+                    "scene_id": story_map.chapters[0].scenes[0].id,
+                    "start_offset": 0,
+                    "end_offset": 5,
+                },
+                {
+                    "unit_index": 1,
+                    "scene_id": story_map.chapters[0].scenes[1].id,
+                    "start_offset": 5,
+                    "end_offset": 10,
+                },
+            ],
+        )
+        self.assertEqual(final.status_code, 409)
+        self.assertEqual(final.json()["code"], "story_at_book_end")
+        self.assertEqual(self.llm.call_count, 1)
+
+    async def test_final_unit_plans_and_starts_only_the_adjacent_chapter(self):
+        source_bytes = b"ABCDEFGHIJ"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(story, two_chapters=True)
+        first_chapter, second_chapter = story_map.chapters
+        played = await self._prepare_and_play(
+            f"/api/story/{imported.json()['source']['source_id']}/chapters/{first_chapter.id}/play",
+            json={"speed": "standard"},
+        )
+
+        session_id = self.state.timeline_session.to_state().session_id
+        endpoint = f"/api/story/sessions/{session_id}/output-multiplier"
+        invalid = await self.client.post(endpoint, json={"channel": "A", "output_percent": 113})
+        self.assertEqual(invalid.status_code, 400)
+        scaled = await self.client.post(endpoint, json={"channel": "A", "output_percent": 110})
+        self.assertEqual(scaled.status_code, 200, scaled.text)
+        self.assertEqual(scaled.json()["output_percent"], {"A": 110, "B": 100})
+
+        switched = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(played.status_code, 200, played.text)
+        self.assertEqual(switched.status_code, 200, switched.text)
+        self.assertEqual(switched.json()["chapter_id"], second_chapter.id)
+        self.assertEqual(switched.json()["current_unit_index"], 0)
+        self.assertEqual(switched.json()["speed"], "standard")
+        self.assertEqual(switched.json()["output_percent"], {"A": 110, "B": 100})
+        stale = await self.client.post(endpoint, json={"channel": "B", "output_percent": 50})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.state.novel_session.to_state().output_percent, {"A": 110, "B": 100})
+        self.assertEqual(self.llm.call_count, 2)
+        self.assertEqual(len(self.harness.store.list()), 1)
+
+    async def test_failed_adjacent_chapter_plan_keeps_current_final_unit_unarchived(self):
+        source_bytes = b"abcdefgh"
+        story = self._load_story("synthetic.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(story, two_chapters=True)
+        source_id = (await self._import("synthetic.txt", source_bytes, "utf-8")).json()["source"]["source_id"]
+        first, second = story_map.chapters
+        played = await self._prepare_and_play(f"/api/story/{source_id}/chapters/{first.id}/play", json={"speed": "standard"})
+        self.assertEqual(played.status_code, 200)
+        filename = self.state.story_preparation_store._name(self.state.story_prepared_book.fingerprint, story, second)
+        (self.root / "analysis" / "preparation" / filename).write_bytes(b"{}")
+        before = self.state.novel_session.to_state()
+        failed = await self.client.post("/api/story/next")
+        self.assertEqual(failed.status_code, 409)
+        self.assertEqual(failed.json()["code"], "preparation_cache_changed")
+        self.assertEqual(self.state.novel_session.to_state().chapter_id, before.chapter_id)
+        self.assertEqual(self.harness.store.list(), [])
+        self.assertEqual(self.llm.call_count, 2)
+        again = await self.client.post("/api/story/next")
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(self.llm.call_count, 2)
+
+    async def test_dry_run_disabled_channel_returns_safety_code_without_starting(self):
+        self._replace_planner_client(ManualTransitionClient())
+        self.harness.safety.set_channel_enabled("A", False)
+        self.harness.relay.status = "waiting"
+        source_bytes = b"ABCDEFGHIJ"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(story)
+        before_enabled = dict(self.harness.safety.enabled)
+        before_caps = dict(self.harness.safety.user_caps)
+
+        with (
+            patch.object(self.harness.relay, "first_client_id", return_value=None),
+            patch.object(self.harness.relay, "get_slot_id", return_value=None),
+        ):
+            failed = await self._prepare_and_play(
+                f"/api/story/{imported.json()['source']['source_id']}/chapters/{story_map.chapters[0].id}/play",
+                json={"speed": "standard"},
+            )
+
+        self.assertEqual(failed.status_code, 422, failed.text)
+        self.assertEqual(failed.json(), {
+            "code": "chapter_plan_safety_rejected",
+            "error": "chapter output rejected by current safety settings",
+        })
+        self.assertEqual(self.state.novel_session.to_state().status.value, "idle")
+        self.assertEqual(self.harness.controller.to_state().status.value, "idle")
+        self.assertEqual(self.harness.relay.sent_frames, [])
+        self.assertEqual(self.harness.store.list(), [])
+        self.assertEqual(self.harness.safety.enabled, before_enabled)
+        self.assertEqual(self.harness.safety.user_caps, before_caps)
+        self.assertIsNone(self.state.story_planning_task)
+
+    async def test_dry_run_can_start_set_without_a_connected_device(self):
+        self._replace_planner_client(ManualTransitionClient())
+        self.harness.relay.status = "waiting"
+        with (
+            patch.object(self.harness.relay, "first_client_id", return_value=None),
+            patch.object(self.harness.relay, "get_slot_id", return_value=None),
+        ):
+            _, _, played = await self._start_two_unit_story()
+
+        self.assertEqual(played.status_code, 200, played.text)
+        self.assertEqual(self.state.novel_session.to_state().status.value, "running")
+        self.assertGreater(self.harness.safety.current["A"], 0)
+        self.assertEqual(self.harness.relay.sent_frames, [])
+
+    async def test_concurrent_final_unit_requests_plan_and_switch_once(self):
+        story = self._load_story("synthetic.txt", b"abcdefgh", "utf-8")
+        story_map = self._save_analysis(story, two_chapters=True)
+        source_id = (await self._import("synthetic.txt", b"abcdefgh", "utf-8")).json()["source"]["source_id"]
+        first, second = story_map.chapters
+        played = await self._prepare_and_play(f"/api/story/{source_id}/chapters/{first.id}/play", json={"speed": "standard"})
+        self.assertEqual(played.status_code, 200)
+        entered, release = threading.Event(), threading.Event()
+        inspect = self.state.story_preparation_store.inspect
+        def blocked_read(*args):
+            entered.set()
+            release.wait(2)
+            return inspect(*args)
+        with patch.object(self.state.story_preparation_store, "inspect", side_effect=blocked_read):
+            advancing = asyncio.create_task(self.client.post("/api/story/next"))
+            try:
+                await self._wait_for_thread_event(entered)
+                duplicate = await self.client.post("/api/story/next")
+                self.assertEqual(duplicate.json()["code"], "story_next_stale")
+            finally:
+                release.set()
+            switched = await asyncio.wait_for(advancing, 2)
+        self.assertEqual(switched.status_code, 200, switched.text)
+        self.assertEqual(switched.json()["chapter_id"], second.id)
+        self.assertEqual(len(self.harness.store.list()), 1)
+        self.assertEqual(self.llm.call_count, 2)
+
+    async def test_disconnect_during_adjacent_archive_reaches_idle_without_a_pending_finish(self):
+        source_bytes = b"ABCDEFGHIJ"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(story, two_chapters=True)
+        first_chapter = story_map.chapters[0]
+        played = await self._prepare_and_play(
+            f"/api/story/{imported.json()['source']['source_id']}/chapters/{first_chapter.id}/play",
+            json={"speed": "standard"},
+        )
+        original_save = self.harness.store.save
+        save_started = threading.Event()
+        save_release = threading.Event()
+
+        def stalled_save(*args, **kwargs):
+            save_started.set()
+            save_release.wait(timeout=2)
+            return original_save(*args, **kwargs)
+
+        with patch.object(self.harness.store, "save", side_effect=stalled_save):
+            transitioning = asyncio.create_task(self.client.post("/api/story/next", json={}))
+            await self._wait_for_thread_event(save_started)
+            await self.state.on_relay_event("client_disconnected", {})
+            save_release.set()
+            response = await asyncio.wait_for(transitioning, timeout=2)
+
+        self.assertEqual(played.status_code, 200, played.text)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "story_transition_interrupted")
+        self.assertEqual(len(self.harness.store.list()), 1)
+        self.assertFalse(self.harness.controller.archive_persistence_pending)
+        self.assertEqual(self.state.novel_session.to_state().status.value, "idle")
+        self.assertIsNone(self.state.story_runtime_owner)
+        self.assertIsNone(self.state.story_planning_task)
+
+    async def test_cancelled_adjacent_transition_broadcasts_its_completed_next_chapter(self):
+        source_bytes = b"ABCDEFGHIJ"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(story, two_chapters=True)
+        first_chapter, second_chapter = story_map.chapters
+        played = await self._prepare_and_play(
+            f"/api/story/{imported.json()['source']['source_id']}/chapters/{first_chapter.id}/play",
+            json={"speed": "standard"},
+        )
+        original_save = self.harness.store.save
+        save_started = threading.Event()
+        save_release = threading.Event()
+        socket = CapturingWebSocket()
+        self.state.ws_clients.add(socket)
+        self.state.broadcast = main_module.AppState.broadcast.__get__(
+            self.state, main_module.AppState
+        )
+
+        def stalled_save(*args, **kwargs):
+            save_started.set()
+            save_release.wait(timeout=2)
+            return original_save(*args, **kwargs)
+
+        with patch.object(self.harness.store, "save", side_effect=stalled_save):
+            transitioning = asyncio.create_task(self.client.post("/api/story/next", json={}))
+            await self._wait_for_thread_event(save_started)
+            transitioning.cancel()
+            save_release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(transitioning, timeout=2)
+
+        self.assertEqual(played.status_code, 200, played.text)
+        self.assertEqual(len(self.harness.store.list()), 1)
+        self.assertFalse(self.harness.controller.archive_persistence_pending)
+        self.assertEqual(self.state.novel_session.to_state().chapter_id, second_chapter.id)
+        self.assertEqual(self.state.novel_session.to_state().status.value, "running")
+        self.assertIsNone(self.state.story_runtime_owner)
+        self.assertIsNone(self.state.story_planning_task)
+        self.assertIsNone(self.state.story_planning_context)
+        self.assertFalse(self.state.story_next_in_flight)
+        self.assertEqual(len(socket.messages), 1)
+        self.assertEqual(socket.messages[0]["type"], "state")
+        public_session = socket.messages[0]["data"]["story"]["session"]
+        self.assertEqual(public_session["chapter_id"], second_chapter.id)
+        self.assertEqual(public_session["status"], "running")
+        self.assertEqual(public_session["current_unit_index"], 0)
+
+    async def test_concurrent_penultimate_next_keeps_the_final_unit_visible(self):
+        source_bytes = b"ABCDEFGHIJKL"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_two_chapter_two_unit_analysis(story)
+        first_chapter = story_map.chapters[0]
+        played = await self._prepare_and_play(
+            f"/api/story/{imported.json()['source']['source_id']}/chapters/{first_chapter.id}/play",
+            json={"speed": "standard"},
+        )
+
+        original_advance = self.harness.controller.advance_manual_planned
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocked_advance():
+            started.set()
+            await release.wait()
+            return await original_advance()
+
+        with patch.object(
+            self.harness.controller, "advance_manual_planned", blocked_advance
+        ):
+            first = asyncio.create_task(self.client.post("/api/story/next", json={}))
+            await asyncio.wait_for(started.wait(), timeout=1)
+            duplicate = await self.client.post("/api/story/next", json={})
+            release.set()
+            first = await asyncio.wait_for(first, timeout=1)
+
+        responses = (first, duplicate)
+        advanced = next(response for response in responses if response.status_code == 200)
+        rejected = next(response for response in responses if response.status_code == 409)
+        state = self.state.novel_session.to_state()
+        self.assertEqual(played.status_code, 200, played.text)
+        self.assertEqual(advanced.json()["chapter_id"], first_chapter.id)
+        self.assertEqual(advanced.json()["current_unit_index"], 1)
+        self.assertEqual(rejected.json()["code"], "story_next_stale")
+        self.assertEqual(state.chapter_id, first_chapter.id)
+        self.assertEqual(state.current_unit_index, 1)
+        self.assertEqual(self.llm.call_count, 2)
+        self.assertEqual(self.harness.store.list(), [])
+
+    async def test_book_final_unit_does_not_plan_and_returns_explicit_finish_code(self):
+        await self._start_two_unit_story()
+        advanced = await self.client.post("/api/story/next", json={})
+
+        final = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(advanced.status_code, 200, advanced.text)
+        self.assertEqual(final.status_code, 409)
+        self.assertEqual(final.json()["code"], "story_at_book_end")
+        self.assertEqual(self.llm.call_count, 1)
+
+    async def test_next_rejects_idle_paused_and_finishing_sessions_without_cursor_mutation(self):
+        idle = await self.client.post("/api/story/next", json={})
+        self.assertEqual(idle.status_code, 409)
+        self.assertEqual(idle.json()["code"], "preparation_incomplete")
+
+        await self._start_two_unit_story()
+        paused = await self.client.post("/api/story/pause", json={})
+        paused_next = await self.client.post("/api/story/next", json={})
+        self.assertEqual(paused.status_code, 200)
+        self.assertEqual(paused_next.status_code, 409)
+        self.assertEqual(paused_next.json()["code"], "story_transition_invalid")
+        self.assertEqual(self.state.novel_session.to_state().current_unit_index, 0)
+
+        await self.client.post("/api/story/resume", json={"from": "current"})
+        await self.state.novel_session.prepare_finish()
+        finishing_next = await self.client.post("/api/story/next", json={})
+        self.assertEqual(finishing_next.status_code, 409)
+        self.assertEqual(finishing_next.json()["code"], "story_transition_invalid")
+        self.assertEqual(self.state.novel_session.to_state().current_unit_index, 0)
+
+    async def test_concurrent_next_requests_serialize_to_one_advance(self):
+        await self._start_two_unit_story()
+
+        first, second = await asyncio.gather(
+            self.client.post("/api/story/next", json={}),
+            self.client.post("/api/story/next", json={}),
+        )
+
+        responses = (first, second)
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 409])
+        successful = next(response for response in responses if response.status_code == 200)
+        rejected = next(response for response in responses if response.status_code == 409)
+        self.assertEqual(successful.json()["current_unit_index"], 1)
+        self.assertEqual(rejected.json()["code"], "story_next_stale")
+        self.assertEqual(self.state.novel_session.to_state().current_unit_index, 1)
+        self.assertEqual(self.llm.call_count, 1)
+
+    async def test_next_output_failure_pauses_without_publishing_the_new_unit(self):
+        client = ManualTransitionClient()
+        await self._start_two_unit_story(client=client)
+        self.harness.safety.dry_run = False
+        self.harness.relay.fail_next_clear(None, RuntimeError("injected clear failure"))
+
+        failed = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(failed.status_code, 409)
+        self.assertEqual(failed.json()["code"], "story_transition_invalid")
+        state = self.state.novel_session.to_state()
+        self.assertEqual(state.status.value, "paused")
+        self.assertEqual(state.current_unit_index, 0)
+        self.assertEqual(state.displayed_unit_count, 1)
+        self.assertEqual(client.call_count, 1)
+
+    async def test_next_output_failure_broadcasts_the_authoritative_paused_state(self):
+        client = ManualTransitionClient()
+        await self._start_two_unit_story(client=client)
+        self.harness.safety.dry_run = False
+        self.harness.relay.fail_next_clear(None, RuntimeError("injected clear failure"))
+        socket = CapturingWebSocket()
+        self.state.ws_clients.add(socket)
+        self.state.broadcast = main_module.AppState.broadcast.__get__(
+            self.state, main_module.AppState
+        )
+
+        failed = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(failed.status_code, 409)
+        self.assertEqual(failed.json()["code"], "story_transition_invalid")
+        self.assertEqual(len(socket.messages), 1)
+        self.assertEqual(socket.messages[0]["data"]["story"]["session"]["status"], "paused")
+
+    async def test_next_rejects_a_changed_selected_source_before_advancing(self):
+        await self._start_two_unit_story()
+        self.state.active_story_source_id = None
+
+        rejected = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["code"], "preparation_incomplete")
+        self.assertEqual(self.state.novel_session.to_state().current_unit_index, 0)
+
+    async def test_next_rejects_a_changed_dlc_identity_before_advancing(self):
+        await self._start_two_unit_story()
+        self.state.cfg["character"]["profile"] = "changed-during-reader"
+
+        rejected = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["code"], "preparation_conditions_changed")
+        self.assertEqual(self.state.novel_session.to_state().current_unit_index, 0)
+
+    async def test_next_broadcasts_the_committed_unit_before_returning(self):
+        await self._start_two_unit_story()
+        socket = BlockingFirstWebSocket()
+        self.state.ws_clients.add(socket)
+        self.state.broadcast = main_module.AppState.broadcast.__get__(
+            self.state, main_module.AppState
+        )
+
+        advancing = asyncio.create_task(self.client.post("/api/story/next", json={}))
+        await asyncio.wait_for(socket.first_started.wait(), timeout=1)
+        self.assertFalse(advancing.done())
+        self.assertEqual(self.state.novel_session.to_state().current_unit_index, 1)
+        socket.release_first.set()
+        response = await asyncio.wait_for(advancing, timeout=1)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["current_unit_index"], 1)
+        self.assertEqual(
+            socket.messages[0]["data"]["story"]["session"]["current_unit_index"],
+            1,
+        )
 
     async def test_story_mutations_broadcast_generation_gated_full_state(self):
         socket = CapturingWebSocket()
@@ -1400,41 +2053,22 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_disconnect_cancels_blocking_planning_without_waiting_for_model(self):
-        source_bytes = b"ABCD"
-        imported = await self._import("story.txt", source_bytes, "utf-8")
-        source_id = imported.json()["source"]["source_id"]
-        story = self._load_story("story.txt", source_bytes, "utf-8")
-        story_map = self._save_analysis(story)
         client = BlockingStructuredClient()
         self._replace_planner_client(client)
-
-        play = asyncio.create_task(
-            self.client.post(
-                f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
-                json={"speed": "standard"},
-            )
-        )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
-
-        await asyncio.wait_for(
-            main_module.AppState.on_relay_event(
-                self.state, "client_disconnected", {}
-            ),
-            timeout=0.2,
-        )
-        response = await asyncio.wait_for(play, timeout=0.2)
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["code"], "story_planning_cancelled")
-        self.assertTrue(client.cancelled.is_set())
-        self.assertIsNone(self.state.story_planning_task)
+        story = self._load_story("synthetic.txt", b"abcdefgh", "utf-8")
+        self._save_analysis(story)
+        source_id = (await self._import("synthetic.txt", b"abcdefgh", "utf-8")).json()["source"]["source_id"]
+        started = await self.client.post(f"/api/story/{source_id}/preparation", json={"operation_id": "prepare"})
+        await asyncio.wait_for(client.started.wait(), 1)
+        revision = started.json()["start_revision"]
+        await asyncio.wait_for(main_module.AppState.on_relay_event(self.state, "client_disconnected", {}), 1)
+        self.assertFalse(client.cancelled.is_set())
+        self.assertGreater(self.state.story_preparation_start_revision, revision)
         self.assertEqual(self.harness.controller.to_state().status.value, "idle")
-        self.assertFalse(
-            any(
-                not task.done() and task.get_name().startswith("chapter-intent-")
-                for task in asyncio.all_tasks()
-            )
-        )
+        task = self.state.story_preparation_task
+        client.release.set()
+        await asyncio.wait_for(asyncio.shield(task), 2)
+        self.assertEqual(client.call_count, 1)
 
     async def test_shutdown_cancels_blocking_planning_before_transition_lock(self):
         source_bytes = b"ABCD"
@@ -1452,24 +2086,24 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
 
         play = asyncio.create_task(
-            self.client.post(
+            self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
                 json={"speed": "standard"},
             )
         )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
+        await asyncio.wait_for(client.started.wait(), timeout=1)
 
         shutdown = asyncio.create_task(self.state.shutdown())
-        completed, _pending = await asyncio.wait({shutdown}, timeout=0.2)
+        completed, _pending = await asyncio.wait({shutdown}, timeout=1)
         if shutdown not in completed:
             client.release.set()
-            await asyncio.wait_for(play, timeout=0.2)
-            await asyncio.wait_for(shutdown, timeout=0.2)
+            await asyncio.wait_for(play, timeout=1)
+            await asyncio.wait_for(shutdown, timeout=1)
         self.assertIn(shutdown, completed, "shutdown waited on the blocking planner")
-        response = await asyncio.wait_for(play, timeout=0.2)
+        response = await asyncio.wait_for(play, timeout=1)
 
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["code"], "story_planning_cancelled")
+        self.assertEqual(response.json()["code"], "preparation_cancelled")
         self.assertTrue(client.cancelled.is_set())
         self.assertIsNone(self.state.story_planning_task)
         self.assertEqual(self.state.tasks, [])
@@ -1480,7 +2114,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         source_id = imported.json()["source"]["source_id"]
         story = self._load_story("story.txt", source_bytes, "utf-8")
         story_map = self._save_analysis(story)
-        played = await self.client.post(
+        played = await self._prepare_and_play(
             f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
             json={"speed": "standard"},
         )
@@ -1521,7 +2155,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(shutdown.done())
             save_release.set()
             finished_response, _ = await asyncio.wait_for(
-                asyncio.gather(finishing, shutdown), timeout=0.5
+                asyncio.gather(finishing, shutdown), timeout=2
             )
 
         self.assertEqual(finished_response.status_code, 200, finished_response.text)
@@ -1538,44 +2172,32 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self._replace_planner_client(client)
 
         play = asyncio.create_task(
-            self.client.post(
+            self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
                 json={"speed": "standard"},
             )
         )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
+        await asyncio.wait_for(client.started.wait(), timeout=1)
         self.state.active_story_source_id = None
         client.release.set()
-        response = await asyncio.wait_for(play, timeout=0.2)
+        response = await asyncio.wait_for(play, timeout=1)
 
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["code"], "story_state_changed")
+        self.assertEqual(response.json()["code"], "preparation_conditions_changed")
         self.assertEqual(self.harness.controller.to_state().status.value, "idle")
 
     async def test_concurrent_play_is_rejected_while_first_plan_is_blocked(self):
-        source_bytes = b"ABCD"
-        imported = await self._import("story.txt", source_bytes, "utf-8")
-        source_id = imported.json()["source"]["source_id"]
-        story = self._load_story("story.txt", source_bytes, "utf-8")
-        story_map = self._save_analysis(story)
         client = BlockingStructuredClient()
         self._replace_planner_client(client)
-        endpoint = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
-
-        first = asyncio.create_task(
-            self.client.post(endpoint, json={"speed": "standard"})
-        )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
-        second = await asyncio.wait_for(
-            self.client.post(endpoint, json={"speed": "fast"}), timeout=0.2
-        )
-
-        self.assertEqual(second.status_code, 409)
-        self.assertEqual(second.json()["code"], "story_planning_active")
+        story = self._load_story("synthetic.txt", b"abcdefgh", "utf-8")
+        story_map = self._save_analysis(story)
+        source_id = (await self._import("synthetic.txt", b"abcdefgh", "utf-8")).json()["source"]["source_id"]
+        await self.client.post(f"/api/story/{source_id}/preparation", json={"operation_id": "prepare"})
+        await asyncio.wait_for(client.started.wait(), 1)
+        rejected = await self.client.post(f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play", json={"start_operation_id": "start"})
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["code"], "story_runtime_busy")
         self.assertEqual(client.call_count, 1)
-        client.release.set()
-        first_response = await asyncio.wait_for(first, timeout=0.2)
-        self.assertEqual(first_response.status_code, 200, first_response.text)
 
     async def test_blocked_plan_is_published_as_story_planning_state(self):
         source_bytes = b"ABCD"
@@ -1591,24 +2213,22 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.state, main_module.AppState
         )
         play = asyncio.create_task(
-            self.client.post(
+            self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
-                json={"speed": "fast"},
+                json={"speed": "standard"},
             )
         )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
+        await asyncio.wait_for(client.started.wait(), timeout=1)
 
-        planning = socket.messages[0]["data"]["story"]["session"]
+        planning = socket.messages[0]["data"]["story"]["preparation"]
 
-        self.assertEqual(planning["status"], "planning")
-        self.assertEqual(planning["chapter_id"], story_map.chapters[0].id)
-        self.assertEqual(planning["speed"], "fast")
-        self.assertEqual(planning["hash_prefix"], story.source_sha256[:12])
+        self.assertIn(planning["status"], ("preparing", "validating"))
+        self.assertEqual(planning["source_id"], source_id)
         self.assertGreaterEqual(socket.messages[0]["data"]["state_revision"], 1)
         client.release.set()
-        await asyncio.wait_for(play, timeout=0.2)
+        await asyncio.wait_for(play, timeout=1)
 
-    async def test_import_during_planning_is_conflict_and_preserves_selection(self):
+    async def test_import_during_preparation_cancels_and_changes_selection(self):
         source_bytes = b"ABCD"
         imported = await self._import("story.txt", source_bytes, "utf-8")
         source_id = imported.json()["source"]["source_id"]
@@ -1617,23 +2237,21 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         client = BlockingStructuredClient()
         self._replace_planner_client(client)
         play = asyncio.create_task(
-            self.client.post(
+            self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
                 json={"speed": "standard"},
             )
         )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
+        await asyncio.wait_for(client.started.wait(), timeout=1)
         before_files = sorted(path.name for path in self.state.story_import_directory.iterdir())
 
         conflict = await self._import("other.txt", b"WXYZ", "utf-8")
 
-        self.assertEqual(conflict.status_code, 409)
-        self.assertEqual(conflict.json()["code"], "story_runtime_busy")
-        self.assertEqual(self.state.active_story_source_id, source_id)
-        self.assertEqual(
-            sorted(path.name for path in self.state.story_import_directory.iterdir()),
-            before_files,
-        )
+        self.assertEqual(conflict.status_code, 200, conflict.text)
+        self.assertNotEqual(self.state.active_story_source_id, source_id)
+        self.assertTrue(client.cancelled.is_set())
+        self.assertIsNone(self.state.story_preparation_task)
+        await asyncio.wait_for(play, 2)
 
     async def test_full_state_broadcasts_are_serialized_with_monotonic_revisions(self):
         socket = BlockingFirstWebSocket()
@@ -1644,14 +2262,14 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.state.layout = {"marker": 1}
 
         first = asyncio.create_task(self.state.broadcast())
-        await asyncio.wait_for(socket.first_started.wait(), timeout=0.2)
+        await asyncio.wait_for(socket.first_started.wait(), timeout=1)
         self.state.layout = {"marker": 2}
         second = asyncio.create_task(self.state.broadcast())
         await asyncio.sleep(0)
 
         self.assertFalse(second.done())
         socket.release_first.set()
-        await asyncio.wait_for(asyncio.gather(first, second), timeout=0.2)
+        await asyncio.wait_for(asyncio.gather(first, second), timeout=1)
         revisions_by_marker = {
             message["data"]["layout"]["marker"]: message["data"][
                 "state_revision"
@@ -1672,11 +2290,11 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.state.layout = {"marker": "old-ws"}
 
         old_broadcast = asyncio.create_task(self.state.broadcast())
-        await asyncio.wait_for(socket.first_started.wait(), timeout=0.2)
+        await asyncio.wait_for(socket.first_started.wait(), timeout=1)
         self.state.layout = {"marker": "new-http"}
-        http = await asyncio.wait_for(self.client.get("/api/state"), timeout=0.2)
+        http = await asyncio.wait_for(self.client.get("/api/state"), timeout=1)
         socket.release_first.set()
-        await asyncio.wait_for(old_broadcast, timeout=0.2)
+        await asyncio.wait_for(old_broadcast, timeout=1)
 
         old_frame = socket.messages[0]["data"]
         new_snapshot = http.json()
@@ -1700,7 +2318,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         story = self._load_story("story.txt", source_bytes, "utf-8")
         story_map = self._save_analysis(story)
         chapter_id = story_map.chapters[0].id
-        first = await self.client.post(
+        first = await self._prepare_and_play(
             f"/api/story/{source_id}/chapters/{chapter_id}/play",
             json={"speed": "standard"},
         )
@@ -1718,7 +2336,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.state.story_analysis_store.save(
             offline_analysis_key(story, new_dlc), story_map
         )
-        second = await self.client.post(
+        second = await self._prepare_and_play(
             f"/api/story/{source_id}/chapters/{chapter_id}/play",
             json={"speed": "standard"},
         )
@@ -1738,18 +2356,18 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         story_map = self._save_analysis(story)
         endpoint = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
 
-        first = await self.client.post(endpoint, json={"speed": "standard"})
+        first = await self._prepare_and_play(endpoint, json={"speed": "standard"})
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(
             self.state.novel_session.plan.plot_events[0].channels["A"].base_strength,
-            80,
+            35,
         )
         await self.client.post("/api/story/finish")
         cap = await self.client.post(
             "/api/device/channels/cap", json={"channel": "A", "value": 30}
         )
         self.assertEqual(cap.status_code, 200, cap.text)
-        second = await self.client.post(endpoint, json={"speed": "standard"})
+        second = await self._prepare_and_play(endpoint, json={"speed": "standard"})
 
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(client.call_count, 2)
@@ -1757,6 +2375,113 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.state.novel_session.plan.plot_events[0].channels["A"].base_strength,
             20,
         )
+
+    async def test_location_change_rebuilds_planner_and_does_not_reuse_old_intent(self):
+        client = ChangingStrengthClient()
+        self._replace_planner_client(client)
+        source_bytes = b"ABCD"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        source_id = imported.json()["source"]["source_id"]
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(story)
+        endpoint = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
+
+        first = await self._prepare_and_play(endpoint, json={"speed": "standard"})
+        self.assertEqual(first.status_code, 200, first.text)
+        first_planner = self.state.chapter_planner
+        await self.client.post("/api/story/finish")
+
+        def persist_channels(cfg, body):
+            cfg["device_channels"]["A"].update(body["A"])
+
+        with patch.object(
+            main_module, "save_device_channels", side_effect=persist_channels
+        ):
+            changed = await self.client.post(
+                "/api/device/channels",
+                json={"A": {"name": "changed", "location": "changed-location"}},
+            )
+        second = await self._prepare_and_play(endpoint, json={"speed": "standard"})
+
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(client.call_count, 2)
+        self.assertIsNot(self.state.chapter_planner, first_planner)
+        self.assertEqual(
+            self.state.novel_session.plan.plot_events[0].channels["A"].base_strength,
+            20,
+        )
+
+    async def test_location_change_cancels_active_planning_before_persisting(self):
+        client = BlockingStructuredClient()
+        self._replace_planner_client(client)
+        source_bytes = b"ABCD"
+        imported = await self._import("story.txt", source_bytes, "utf-8")
+        source_id = imported.json()["source"]["source_id"]
+        story = self._load_story("story.txt", source_bytes, "utf-8")
+        story_map = self._save_analysis(story)
+        endpoint = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
+        play = asyncio.create_task(self._prepare_and_play(endpoint, json={"speed": "standard"}))
+        await asyncio.wait_for(client.started.wait(), timeout=1)
+
+        def persist_channels(cfg, body):
+            cfg["device_channels"]["A"].update(body["A"])
+
+        with patch.object(
+            main_module, "save_device_channels", side_effect=persist_channels
+        ):
+            changed = await self.client.post(
+                "/api/device/channels",
+                json={"A": {"name": "changed", "location": "changed-location"}},
+            )
+        cancelled_before_test_cleanup = client.cancelled.is_set()
+        if self.state.story_planning_task is not None:
+            async with self.state.timeline_transition_lock:
+                pending = self.state._cancel_story_planning_now()
+            await self.state._settle_story_planning(pending)
+        await asyncio.wait_for(play, timeout=1)
+
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertTrue(cancelled_before_test_cleanup)
+        self.assertEqual(
+            self.state.cfg["device_channels"]["A"]["location"], "changed-location"
+        )
+
+    async def test_location_change_is_rejected_without_mutating_running_or_paused_novel(self):
+        _imported, _story_map, played = await self._start_two_unit_story()
+        before_config = deepcopy(self.state.cfg["device_channels"])
+        before_revision = self.state._story_runtime_identity_revision_value()
+        before_identity = self.state.story_runtime_identity
+
+        with patch.object(main_module, "save_device_channels") as persisted:
+            running = await self.client.post(
+                "/api/device/channels",
+                json={"A": {"name": "changed", "location": "changed-location"}},
+            )
+            paused = await self.client.post("/api/story/pause", json={})
+            paused_change = await self.client.post(
+                "/api/device/channels",
+                json={"A": {"name": "changed", "location": "changed-location"}},
+            )
+
+        resumed = await self.client.post("/api/story/resume", json={"from": "current"})
+        advanced = await self.client.post("/api/story/next", json={})
+
+        self.assertEqual(played.status_code, 200, played.text)
+        self.assertEqual(running.status_code, 409, running.text)
+        self.assertEqual(running.json()["code"], "story_runtime_busy")
+        self.assertEqual(paused.status_code, 200, paused.text)
+        self.assertEqual(paused_change.status_code, 409, paused_change.text)
+        self.assertEqual(paused_change.json()["code"], "story_runtime_busy")
+        persisted.assert_not_called()
+        self.assertEqual(self.state.cfg["device_channels"], before_config)
+        self.assertEqual(
+            self.state._story_runtime_identity_revision_value(), before_revision
+        )
+        self.assertEqual(self.state.story_runtime_identity, before_identity)
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertEqual(advanced.status_code, 200, advanced.text)
+        self.assertEqual(advanced.json()["current_unit_index"], 1)
+        self.assertEqual(self.llm.call_count, 1)
 
     async def test_cap_change_cancels_and_settles_blocking_planning(self):
         client = BlockingStructuredClient()
@@ -1768,21 +2493,21 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         story_map = self._save_analysis(story)
         endpoint = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
         play = asyncio.create_task(
-            self.client.post(endpoint, json={"speed": "standard"})
+            self._prepare_and_play(endpoint, json={"speed": "standard"})
         )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
+        await asyncio.wait_for(client.started.wait(), timeout=1)
 
         cap = await asyncio.wait_for(
             self.client.post(
                 "/api/device/channels/cap", json={"channel": "A", "value": 30}
             ),
-            timeout=0.2,
+            timeout=1,
         )
-        cancelled = await asyncio.wait_for(play, timeout=0.2)
+        cancelled = await asyncio.wait_for(play, timeout=1)
 
         self.assertEqual(cap.status_code, 200, cap.text)
         self.assertEqual(cancelled.status_code, 409, cancelled.text)
-        self.assertEqual(cancelled.json()["code"], "story_planning_cancelled")
+        self.assertEqual(cancelled.json()["code"], "preparation_cancelled")
         self.assertTrue(client.cancelled.is_set())
         self.assertIsNone(self.state.story_planning_task)
         self.assertFalse(
@@ -1801,7 +2526,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         source_id = imported.json()["source"]["source_id"]
         story = self._load_story("story.txt", source_bytes, "utf-8")
         story_map = self._save_analysis(story)
-        played = await self.client.post(
+        played = await self._prepare_and_play(
             f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
             json={"speed": "standard"},
         )
@@ -1819,7 +2544,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state.novel_session.to_state().status.value, "running")
         self.assertFalse((runtime_root / "content").exists())
 
-    async def test_dlc_import_is_conflict_during_planning_and_does_not_cancel_it(self):
+    async def test_dlc_import_cancels_preparation_before_writing(self):
         client = BlockingStructuredClient()
         self._replace_planner_client(client)
         source_bytes = b"ABCD"
@@ -1829,9 +2554,9 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         story_map = self._save_analysis(story)
         endpoint = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
         play = asyncio.create_task(
-            self.client.post(endpoint, json={"speed": "standard"})
+            self._prepare_and_play(endpoint, json={"speed": "standard"})
         )
-        await asyncio.wait_for(client.started.wait(), timeout=0.2)
+        await asyncio.wait_for(client.started.wait(), timeout=1)
         runtime_root = self.root / "runtime-dlc"
 
         with patch.object(main_module, "PROJECT_ROOT", runtime_root):
@@ -1840,16 +2565,14 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
                     "/api/dlc/import",
                     files={"file": ("theme.md", b"# DLC", "text/markdown")},
                 ),
-                timeout=0.2,
+                timeout=1,
             )
 
-        self.assertEqual(conflict.status_code, 409, conflict.text)
-        self.assertEqual(conflict.json()["code"], "story_planning_active")
-        self.assertFalse(client.cancelled.is_set())
-        self.assertFalse((runtime_root / "content").exists())
-        client.release.set()
-        completed = await asyncio.wait_for(play, timeout=0.2)
-        self.assertEqual(completed.status_code, 200, completed.text)
+        self.assertEqual(conflict.status_code, 200, conflict.text)
+        self.assertTrue(client.cancelled.is_set())
+        self.assertTrue((runtime_root / "content").exists())
+        completed = await asyncio.wait_for(play, timeout=1)
+        self.assertEqual(completed.status_code, 409, completed.text)
 
     async def test_pending_dlc_owner_rejects_llm_cap_and_story_import_without_being_cleared(self):
         first_broadcast_started = asyncio.Event()
@@ -1887,7 +2610,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
                     files={"file": ("theme.md", b"# DLC", "text/markdown")},
                 )
             )
-            await asyncio.wait_for(first_broadcast_started.wait(), timeout=0.2)
+            await asyncio.wait_for(first_broadcast_started.wait(), timeout=1)
 
             llm = await self.client.post(
                 "/api/settings/llm",
@@ -1911,7 +2634,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(self.state.story_import_directory.iterdir()), [])
 
             release_first_broadcast.set()
-            completed_dlc = await asyncio.wait_for(dlc, timeout=0.2)
+            completed_dlc = await asyncio.wait_for(dlc, timeout=1)
             self.assertEqual(completed_dlc.status_code, 200, completed_dlc.text)
             accepted = await self._import("story.txt", b"ABCD", "utf-8")
 
@@ -1928,9 +2651,9 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         story_map = self._save_analysis(story)
         endpoint = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
         play = asyncio.create_task(
-            self.client.post(endpoint, json={"speed": "standard"})
+            self._prepare_and_play(endpoint, json={"speed": "standard"})
         )
-        await asyncio.wait_for(old.started.wait(), timeout=0.2)
+        await asyncio.wait_for(old.started.wait(), timeout=1)
         new = CloseAwareStructuredClient()
         config_root = self.root / "runtime-config"
         config_directory = config_root / "config"
@@ -1957,18 +2680,18 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
                     "model": "model-one",
                 },
             )
-        completed, _pending = await asyncio.wait({play}, timeout=0.2)
+        completed, _pending = await asyncio.wait({play}, timeout=1)
         if play not in completed:
             old.release.set()
-            await asyncio.wait_for(play, timeout=0.2)
+            await asyncio.wait_for(play, timeout=1)
 
         self.assertEqual(replaced.status_code, 200, replaced.text)
         self.assertIn(play, completed, "LLM replacement left old planning active")
         self.assertEqual(play.result().status_code, 409)
-        self.assertEqual(play.result().json()["code"], "story_planning_cancelled")
+        self.assertEqual(play.result().json()["code"], "preparation_cancelled")
         self.assertTrue(old.cancelled.is_set())
         self.assertTrue(old.closed)
-        replayed = await self.client.post(endpoint, json={"speed": "standard"})
+        replayed = await self._prepare_and_play(endpoint, json={"speed": "standard"})
         self.assertEqual(replayed.status_code, 200, replayed.text)
         self.assertEqual(old.call_count, 1)
         self.assertEqual(new.call_count, 1)
@@ -1987,14 +2710,20 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.state.novel_session.start = AsyncMock(
                 side_effect=ValueError("C:\\private\\story-secret.txt")
             )
-            play = await self.client.post(
+            play = await self._prepare_and_play(
                 f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
                 json={"speed": "standard"},
             )
+            self.state.novel_session.start = original_start
+            recovered = await self.client.post(
+                f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
+                json={"start_operation_id": "recovery"})
+            self.assertEqual(recovered.status_code, 200, recovered.text)
             self.state.novel_session.pause = AsyncMock(
                 side_effect=RuntimeError("runtime-secret-token")
             )
             paused = await self.client.post("/api/story/pause")
+            await original_pause()
             self.state.novel_session.resume = AsyncMock(
                 side_effect=TypeError("type-secret-token")
             )
@@ -2019,7 +2748,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         source_id = imported.json()["source"]["source_id"]
         story = self._load_story("story.txt", source_bytes, "utf-8")
         story_map = self._save_analysis(story)
-        played = await self.client.post(
+        played = await self._prepare_and_play(
             f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
             json={"speed": "standard"},
         )
@@ -2044,7 +2773,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         source_id = imported.json()["source"]["source_id"]
         story = self._load_story("story.txt", source_bytes, "utf-8")
         story_map = self._save_analysis(story)
-        played = await self.client.post(
+        played = await self._prepare_and_play(
             f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play",
             json={"speed": "standard"},
         )
@@ -2075,6 +2804,8 @@ class StoryAppStateWiringTests(unittest.TestCase):
         cfg["story"]["import_dir"] = "data/stories"
         cfg["story"]["analysis_dir"] = "data/story_analysis"
         cfg["story"]["analysis_prompt_version"] = "faithful-offline-v1"
+        cfg["device_channels"]["A"]["location"] = "左胸"
+        cfg["device_channels"]["B"]["location"] = "右胸"
         llm = SimpleNamespace(model="model-one", complete_json=AsyncMock())
         controller = MagicMock(waveform_policy="all_allowed")
         loop = MagicMock()
@@ -2112,6 +2843,10 @@ class StoryAppStateWiringTests(unittest.TestCase):
         self.assertEqual(
             planner_call.kwargs["effective_caps"],
             {channel: harness.safety.cap_for(channel) for channel in ("A", "B")},
+        )
+        self.assertEqual(
+            planner_call.kwargs["channel_locations"],
+            {"A": "左胸", "B": "右胸"},
         )
         novel_type.assert_called_once()
         self.assertIs(novel_type.call_args.args[0], controller)

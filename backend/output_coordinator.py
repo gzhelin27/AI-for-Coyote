@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from types import MappingProxyType
-from typing import TypeAlias, TypeVar
+from typing import Literal, TypeAlias, TypeVar
 
 
 _CHANNELS = ("A", "B")
@@ -18,6 +18,8 @@ __all__ = [
     "ConfirmedChannelOutput",
     "DeviceOutputCoordinator",
     "OutputIntentKind",
+    "OutputOwnership",
+    "PendingClearRetryResult",
     "PendingSafetyWork",
     "ReportReconciliation",
     "TransportOutcome",
@@ -94,6 +96,12 @@ class ReportReconciliation:
     reduction_required: bool
 
 
+@dataclass(frozen=True)
+class PendingClearRetryResult:
+    status: Literal["not_pending", "superseded", "attempted"]
+    outcome: TransportOutcome | None = None
+
+
 @dataclass
 class _ChannelSlot:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -113,6 +121,55 @@ _ChannelOperation: TypeAlias = Callable[
 _GlobalOperation: TypeAlias = Callable[
     [Mapping[str, ConfirmedChannelOutput]], Awaitable[TransportOutcome]
 ]
+
+
+class OutputOwnership:
+    """Track a caller's own synchronous mutations without adopting other owners.
+
+    This is an observation token, not permission to bypass coordinator priority.
+    Once another generation or safety policy intervenes it stays retired.
+    """
+
+    def __init__(self, coordinator, channels=_CHANNELS):
+        self.coordinator = coordinator
+        self.channels = tuple(channels)
+        self._expected = self._snapshot()
+        self._retired = False
+
+    def _snapshot(self):
+        return tuple((self.coordinator.generation(c), self.coordinator.normal_policy_epoch(c))
+                     for c in self.channels)
+
+    def retire(self):
+        self._retired = True
+
+    def is_current(self):
+        if self._snapshot() != self._expected:
+            self.retire()
+        return not self._retired
+
+    def diagnostics(self) -> dict:
+        """Return only owner counters and pending flags, without claiming control."""
+        channels = {}
+        for channel, (generation, policy) in zip(self.channels, self._expected):
+            pending = self.coordinator.pending(channel)
+            channels[channel] = {
+                'expected_generation': generation,
+                'generation': self.coordinator.generation(channel),
+                'expected_policy': policy,
+                'policy': self.coordinator.normal_policy_epoch(channel),
+                'clear_required': pending.clear_required,
+                'reduction_pending': pending.target_strength is not None,
+            }
+        return {'retired': self._retired, 'channels': channels}
+
+    def advance(self, operation, *args):
+        """Attribute only this synchronous preparation to the existing owner."""
+        current = self.is_current()
+        result = operation(*args)
+        if current:
+            self._expected = self._snapshot()
+        return result
 
 
 class DeviceOutputCoordinator:
@@ -365,15 +422,51 @@ class DeviceOutputCoordinator:
     def pending(self, channel: str) -> PendingSafetyWork:
         return self._slot(channel).pending
 
+    async def retry_pending_clear(
+        self, channel: str, operation: _ChannelOperation
+    ) -> PendingClearRetryResult:
+        """Retry an existing clear without creating another safety intent."""
+        slot = self._slot(channel)
+        generation, epoch = slot.generation, slot.normal_epoch
+        task = asyncio.create_task(
+            self._retry_pending_clear_locked(slot, generation, epoch, operation)
+        )
+        return await _await_cleanup(task)
+
+    async def _retry_pending_clear_locked(
+        self, slot: _ChannelSlot, generation: int, epoch: int,
+        operation: _ChannelOperation,
+    ) -> PendingClearRetryResult:
+        async with slot.lock:
+            if (slot.generation, slot.normal_epoch) != (generation, epoch):
+                return PendingClearRetryResult("superseded")
+            if not slot.pending.clear_required:
+                return PendingClearRetryResult("not_pending")
+            kind = OutputIntentKind.CLEAR_OR_DISABLE
+            rejection = self._rejection(slot, generation, kind)
+            if rejection is not None:
+                return PendingClearRetryResult("attempted", rejection)
+            outcome = await self._execute(operation, slot.confirmed)
+            changed = (slot.generation, slot.normal_epoch) != (generation, epoch)
+            newer_pending = slot.pending
+            committed = self._commit(slot, kind, outcome)
+            if changed:
+                slot.pending = newer_pending
+                self._refresh_priority(slot)
+                return PendingClearRetryResult("superseded", committed)
+            return PendingClearRetryResult("attempted", committed)
+
     async def run(
         self,
         channel: str,
         kind: OutputIntentKind,
         operation: _ChannelOperation,
+        *,
+        ownership: OutputOwnership | None = None,
     ) -> TransportOutcome:
         slot = self._slot(channel)
         intent = _kind(kind)
-        self._prepare_safety_intent(channel, intent)
+        self._prepare_owned_intent(channel, intent, ownership)
         started_generation = slot.generation
         started_normal_epoch = slot.normal_epoch
         pending_expectation: object = _NO_PENDING_EXPECTATION
@@ -398,12 +491,14 @@ class DeviceOutputCoordinator:
         self,
         kind: OutputIntentKind,
         operation: _GlobalOperation,
+        *,
+        ownership: OutputOwnership | None = None,
     ) -> TransportOutcome:
         """Run one two-channel transport while acquiring A before B."""
 
         intent = _kind(kind)
         for channel in _CHANNELS:
-            self._prepare_safety_intent(channel, intent)
+            self._prepare_owned_intent(channel, intent, ownership)
         generations = {
             channel: self._slots[channel].generation for channel in _CHANNELS
         }
@@ -411,6 +506,14 @@ class DeviceOutputCoordinator:
             self._run_global_locked(generations, intent, operation)
         )
         return await _await_cleanup(task)
+
+    def _prepare_owned_intent(self, channel, intent, ownership):
+        if ownership is None:
+            self._prepare_safety_intent(channel, intent)
+        else:
+            if ownership.coordinator is not self:
+                raise ValueError('ownership belongs to a different coordinator')
+            ownership.advance(self._prepare_safety_intent, channel, intent)
 
     async def release_estop(self) -> bool:
         """Release both estop latches only after a confirmed global clear."""

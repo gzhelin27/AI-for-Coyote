@@ -12,7 +12,8 @@ class ImportedStory:
 
     ``source_sha256`` names the SHA-256 digest of normalized UTF-8 text, not
     the original container bytes. ``original_bytes`` remains available for
-    archive persistence and source-format handling.
+    archive persistence and source-format handling. Presentation imports instead
+    retain a UTF-8 text snapshot; original_extension records the PPTX input type.
     """
 
     filename: str
@@ -20,6 +21,8 @@ class ImportedStory:
     original_bytes: bytes
     text: str
     source_sha256: str
+    presentation_page_ends: tuple[int, ...] = ()
+    original_extension: str | None = None
 
 
 def _require_non_empty_text(value: object, name: str) -> str:

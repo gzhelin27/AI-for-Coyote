@@ -5,7 +5,7 @@ import { useApp } from "../store";
 
 /** 配件预设：选类型自动带出默认位置与强度基准（敏感配件基准低） */
 const PRESETS: { name: string; location: string; baseline: number }[] = [
-  { name: "贴片", location: "小穴", baseline: 15 },
+  { name: "贴片", location: "", baseline: 15 },
   { name: "肛塞", location: "后穴", baseline: 5 },
   { name: "待适配", location: "", baseline: 0 },
 ];
@@ -29,15 +29,16 @@ export default function AccessoryConfig() {
 
 function ChannelAccessory({ ch }: { ch: "A" | "B" }) {
   const dev = useApp((st) => st.state?.device_channels?.[ch]);
+  const defaultLocation = ch === "A" ? "左乳" : "右乳";
   // 本地乐观状态：点选立即生效（避免等服务器回包时闪回旧值/待适配）
   const [name, setName] = useState(dev?.name ?? "贴片");
-  const [loc, setLoc] = useState(dev?.location ?? "");
+  const [loc, setLoc] = useState(dev?.location ?? defaultLocation);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (dev?.name) setName(dev.name);
   }, [dev?.name]);
-  useEffect(() => setLoc(dev?.location ?? ""), [dev?.location]);
+  useEffect(() => setLoc(dev?.location ?? defaultLocation), [dev?.location, defaultLocation]);
 
   // 点浮窗外部收起
   useEffect(() => {
@@ -65,10 +66,11 @@ function ChannelAccessory({ ch }: { ch: "A" | "B" }) {
   };
 
   const pick = (p: (typeof PRESETS)[number]) => {
+    const location = p.name === "贴片" ? defaultLocation : p.location;
     setName(p.name);
-    setLoc(p.location);
+    setLoc(location);
     setOpen(false);
-    void save({ name: p.name, location: p.location, baseline: p.baseline });
+    void save({ name: p.name, location, baseline: p.baseline });
   };
 
   return (

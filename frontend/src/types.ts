@@ -131,7 +131,10 @@ export type StoryAnalysisStatus = "ready" | "missing" | "invalid";
 export interface StorySourceSummary {
   source_id: string;
   filename: string;
-  extension: ".txt" | ".md" | ".docx";
+  extension: ".txt" | ".md" | ".docx" | ".pptx";
+  snapshot_extension?: string;
+  content_type?: "novel" | "presentation";
+  page_count?: number;
   encoding: "auto" | "utf-8" | "gb18030";
   hash_prefix: string;
   text_length: number;
@@ -155,6 +158,7 @@ export interface StoryChapterSummary {
 }
 
 export type NovelSessionStatus = "idle" | "planning" | "validated" | "running" | "paused" | "finishing";
+export type OutputChannel = "A" | "B";
 
 export interface NovelSessionState {
   status: NovelSessionStatus;
@@ -167,9 +171,41 @@ export interface NovelSessionState {
   reader_start_offset: number | null;
   reader_end_offset: number | null;
   progress: number;
+  current_unit_index: number | null;
+  displayed_unit_count: number;
+  total_unit_count: number;
+  has_next: boolean;
+  output_percent?: Record<OutputChannel, number>;
 }
 
+export interface StoryPreparationState {
+  adjustments_path?: string | null;
+  adjustments_error?: string | null;
+  adjusted_units?: number;
+  task_id: string | null;
+  source_id: string | null;
+  generation: number;
+  start_revision: number;
+  status: "missing" | "preparing" | "validating" | "cancelling" | "cancelled" | "failed" | "ready";
+  total_chapters: number;
+  completed_chapters: number;
+  total_units: number;
+  saved_units: number;
+  current_chapter_index: number | null;
+  batch_start: number | null;
+  batch_end: number | null;
+  phase: "idle" | "requesting" | "retrying" | "splitting" | "validating";
+  attempt: number;
+  error_code: string | null;
+}
+export interface StoryStartRequest {
+  start_operation_id: string;
+  expected_task_id?: string;
+  expected_generation?: number;
+  expected_start_revision?: number;
+}
 export interface StoryState {
+  preparation: StoryPreparationState;
   selected_source: StorySourceSummary | null;
   analysis: StoryAnalysisDetail | null;
   chapters: StoryChapterSummary[];
@@ -181,6 +217,21 @@ export interface ReaderTextSlice {
   end: number;
   text_length: number;
   text: string;
+}
+
+/** A source range the active manual reader has already reached. */
+export interface DisplayedUnitRange {
+  unit_index: number;
+  scene_id: string;
+  start_offset: number;
+  end_offset: number;
+}
+
+export interface StoryReaderResponse {
+  source: StorySourceSummary;
+  analysis: StoryAnalysisDetail;
+  session: NovelSessionState;
+  displayed_unit_ranges: DisplayedUnitRange[];
 }
 
 export interface ExecutedItem {

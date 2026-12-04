@@ -202,6 +202,23 @@ class PlotEvent:
 
 
 @dataclass(frozen=True)
+class CycleStrengthChange:
+    offset_ms: int
+    requested_strength: int
+    effective_strength: int
+
+    def __post_init__(self) -> None:
+        _require_non_negative_int(self.offset_ms, "strength change offset_ms")
+        _required_strength(self.requested_strength, "requested_strength")
+        _required_strength(self.effective_strength, "effective_strength")
+
+    @classmethod
+    def from_dict(cls, value: object) -> CycleStrengthChange:
+        data = _require_mapping(value, "cycle strength change")
+        return cls(data["offset_ms"], data["requested_strength"], data["effective_strength"])
+
+
+@dataclass(frozen=True)
 class CycleRecord:
     channel: str
     cycle_index: int
@@ -217,6 +234,7 @@ class CycleRecord:
     actual_gap_ms: int
     completed: bool
     interruption_reason: str | None
+    strength_changes: tuple[CycleStrengthChange, ...] = ()
 
     def __post_init__(self) -> None:
         _require_channel(self.channel)
@@ -238,6 +256,8 @@ class CycleRecord:
             raise ValueError("completed must be a boolean")
         if self.interruption_reason is not None and (not isinstance(self.interruption_reason, str) or not self.interruption_reason):
             raise ValueError("interruption_reason must be a non-empty string when provided")
+        if any(before.offset_ms > after.offset_ms for before, after in zip(self.strength_changes, self.strength_changes[1:])):
+            raise ValueError("cycle strength changes must be in time order")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -255,13 +275,22 @@ class CycleRecord:
             "actual_gap_ms": self.actual_gap_ms,
             "completed": self.completed,
             "interruption_reason": self.interruption_reason,
+            **({"strength_changes": [
+                {"offset_ms": change.offset_ms, "requested_strength": change.requested_strength,
+                 "effective_strength": change.effective_strength} for change in self.strength_changes
+            ]} if self.strength_changes else {}),
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CycleRecord:
         data = _require_mapping(data, "cycle record")
         try:
-            return cls(**{field: data[field] for field in cls.__dataclass_fields__})
+            fields = {field: data[field] for field in cls.__dataclass_fields__ if field != "strength_changes"}
+            changes = data.get("strength_changes", [])
+            if not isinstance(changes, list):
+                raise ValueError("cycle strength_changes must be a list")
+            fields["strength_changes"] = tuple(CycleStrengthChange.from_dict(item) for item in changes)
+            return cls(**fields)
         except KeyError as exc:
             raise ValueError(f"cycle record is missing {exc.args[0]}") from exc
 

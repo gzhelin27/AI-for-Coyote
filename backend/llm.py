@@ -3,6 +3,11 @@
 import json
 import logging
 import re
+import hashlib
+import urllib.parse
+import math
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -11,6 +16,51 @@ logger = logging.getLogger("ai-for-coyote.llm")
 
 class StructuredResponseError(RuntimeError):
     """One structured model request or response failed validation."""
+
+    def __init__(self, message: str = "structured_response_failed", *,
+                 code: str = "invalid_response", http_status: int | None = None,
+                 retry_after_s: float | None = None):
+        # Only our fixed validation messages may cross this boundary.
+        messages = {"structured output limit is invalid", "structured model content exceeds the size limit"}
+        super().__init__(message if message in messages else "structured_response_failed")
+        self.code = code if code in {"invalid_response", "transient", "authentication", "request_too_large", "output_truncated", "refused"} else "invalid_response"
+        self.http_status = http_status
+        self.retry_after_s = retry_after_s
+
+    @property
+    def retryable(self) -> bool:
+        return self.code == "transient"
+
+    @property
+    def splittable(self) -> bool:
+        return self.code in {"output_truncated", "request_too_large"}
+
+
+def _retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        delay = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            delay = max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return delay if math.isfinite(delay) and delay >= 0 else None
+
+
+def _finite_structured_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise StructuredResponseError() from None
+    return parsed
+
+
+def _reject_structured_constant(value: str) -> None:
+    raise StructuredResponseError() from None
 
 
 _MAX_STRUCTURED_CONTENT_BYTES = 256 * 1024
@@ -36,7 +86,7 @@ def _bounded_structured_content(value: object) -> str:
     except UnicodeError as exc:
         raise StructuredResponseError(
             "structured model returned invalid UTF-8 content"
-        ) from exc
+        ) from None
     if len(encoded_content) > _MAX_STRUCTURED_CONTENT_BYTES:
         raise StructuredResponseError(
             "structured model content exceeds the size limit"
@@ -446,11 +496,33 @@ class LLM:
                 line = "（模型这次没有说话，只动了设备。再说一句吧？）"
         return line, actions
 
+    def structured_parameters(self, *, max_tokens: int) -> dict[str, object]:
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0:
+            raise StructuredResponseError("structured output limit is invalid") from None
+        parameters = {"model": self.model, "temperature": self.temperature,
+                      "max_tokens": max_tokens, "response_format": {"type": "json_object"}}
+        if self.reasoning_effort:
+            parameters["reasoning"] = {"effort": self.reasoning_effort, "exclude": True}
+        return parameters
+
+    def structured_identity(self, *, max_tokens: int) -> dict[str, object]:
+        parts = urllib.parse.urlsplit(self.url)
+        host = parts.hostname or ""
+        host = f"[{host}]" if ":" in host else host
+        authority = host.lower() + (f":{parts.port}" if parts.port is not None else "")
+        address = urllib.parse.urlunsplit(
+            (parts.scheme.lower(), authority, parts.path.rstrip("/"), "", ""))
+        return {"provider_sha256": hashlib.sha256(address.encode("utf-8")).hexdigest(),
+                "parameters": self.structured_parameters(max_tokens=max_tokens)}
+
     async def complete_json(
         self,
         system_prompt: str,
         user_content: str,
         schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> dict:
         """Make one generic structured request without retries or content logging."""
 
@@ -463,53 +535,71 @@ class LLM:
             or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", schema_name)
         ):
             raise StructuredResponseError("structured response schema name is invalid")
+        if max_tokens is not None and (
+            isinstance(max_tokens, bool)
+            or not isinstance(max_tokens, int)
+            or max_tokens <= 0
+        ):
+            raise StructuredResponseError("structured output limit is invalid")
 
         payload = {
-            "model": self.model,
+            **self.structured_parameters(max_tokens=self.max_tokens if max_tokens is None else max_tokens),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
-            "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
-            "response_format": {"type": "json_object"},
         }
-        if self.reasoning_effort:
-            payload["reasoning"] = {
-                "effort": self.reasoning_effort,
-                "exclude": True,
-            }
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             try:
                 _require_ascii_key(self.api_key)
-            except RuntimeError as exc:
+            except RuntimeError:
                 raise StructuredResponseError(
-                    "structured model credentials are invalid"
-                ) from exc
+                    "structured model credentials are invalid", code="authentication"
+                ) from None
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        logger.debug("调用结构化模型 %s（schema=%s）", self.model, schema_name)
         try:
-            response = await self.client.post(self.url, headers=headers, json=payload)
-        except httpx.HTTPError as exc:
-            raise StructuredResponseError("structured model request failed") from exc
-        if response.status_code >= 400:
-            raise StructuredResponseError(
-                f"structured model request failed (HTTP {response.status_code})"
-            )
+            request_options = {} if timeout_s is None else {"timeout": timeout_s}
+            response = await self.client.post(self.url, headers=headers, json=payload, **request_options)
+        except httpx.HTTPError:
+            raise StructuredResponseError(code="transient") from None
+        status = response.status_code
+        retry_after = _retry_after(response.headers.get("Retry-After"))
+        code = ({401: "authentication", 403: "authentication", 413: "request_too_large"}.get(status)
+                or ("transient" if status in {408, 429, 500, 502, 503, 504} else None))
+        if code:
+            raise StructuredResponseError(code=code, http_status=status, retry_after_s=retry_after) from None
         try:
-            document = response.json()
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise StructuredResponseError("structured model returned invalid JSON") from exc
-        if not isinstance(document, dict) or isinstance(document.get("error"), dict):
-            raise StructuredResponseError("structured model returned an invalid response")
+            document = json.loads(response.content, object_pairs_hook=_reject_duplicate_structured_object,
+                                  parse_constant=_reject_structured_constant, parse_float=_finite_structured_float)
+        except (UnicodeError, ValueError, RecursionError):
+            raise StructuredResponseError(http_status=status) from None
+        if not isinstance(document, dict):
+            raise StructuredResponseError(http_status=status) from None
+        error = document.get("error")
+        if error is not None:
+            provider_code = error.get("code") if isinstance(error, dict) else None
+            code = "request_too_large" if provider_code in ("context_length_exceeded", "request_too_large") else "invalid_response"
+            raise StructuredResponseError(code=code, http_status=status, retry_after_s=retry_after) from None
+        if status >= 400:
+            raise StructuredResponseError(http_status=status) from None
         try:
-            message = document["choices"][0]["message"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise StructuredResponseError("structured model response is incomplete") from exc
+            choice = document["choices"][0]
+        except (KeyError, IndexError, TypeError):
+            raise StructuredResponseError("structured model response is incomplete") from None
+        if not isinstance(choice, dict):
+            raise StructuredResponseError() from None
+        reasons = (choice.get("finish_reason"), choice.get("native_finish_reason"))
+        if any(reason in ("length", "max_tokens", "max_output_tokens") for reason in reasons):
+            raise StructuredResponseError(code="output_truncated") from None
+        if any(reason in ("content_filter", "refusal") for reason in reasons):
+            raise StructuredResponseError(code="refused") from None
+        message = choice.get("message")
         if not isinstance(message, dict):
-            raise StructuredResponseError("structured model response is incomplete")
+            raise StructuredResponseError("structured model response is incomplete") from None
+        if message.get("refusal") or message.get("content_filter"):
+            raise StructuredResponseError(code="refused") from None
         content = _bounded_structured_content(message.get("content"))
         if not content:
             content = _bounded_structured_content(message.get("reasoning_content"))
@@ -519,11 +609,13 @@ class LLM:
             parsed = json.loads(
                 content,
                 object_pairs_hook=_reject_duplicate_structured_object,
+                parse_constant=_reject_structured_constant,
+                parse_float=_finite_structured_float,
             )
-        except (TypeError, json.JSONDecodeError, RecursionError) as exc:
+        except (TypeError, ValueError, RecursionError):
             raise StructuredResponseError(
                 "structured model returned invalid JSON"
-            ) from exc
+            ) from None
         if not isinstance(parsed, dict):
             raise StructuredResponseError(
                 "structured model response must be a JSON object"

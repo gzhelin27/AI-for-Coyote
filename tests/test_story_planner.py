@@ -18,16 +18,27 @@ from backend.llm import LLM, StructuredResponseError
 
 
 class RecordingStructuredClient:
+    def structured_identity(self, *, max_tokens):
+        return {"provider_sha256": "f" * 64, "parameters": {"model": self.model,
+                "temperature": 0.2, "max_tokens": max_tokens,
+                "response_format": {"type": "json_object"}}}
+
     def __init__(self, response: object = None, *, error: Exception | None = None):
         self.model = "model-a"
         self.response = response
         self.error = error
-        self.calls: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[str, str, str, int | None]] = []
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> object:
-        self.calls.append((system_prompt, user_content, schema_name))
+        self.calls.append((system_prompt, user_content, schema_name, max_tokens))
         if self.error is not None:
             raise self.error
         return deepcopy(self.response)
@@ -39,9 +50,15 @@ class AlternatingStructuredClient(RecordingStructuredClient):
         self.responses = responses
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> object:
-        self.calls.append((system_prompt, user_content, schema_name))
+        self.calls.append((system_prompt, user_content, schema_name, max_tokens))
         response = self.responses[(len(self.calls) - 1) % len(self.responses)]
         return deepcopy(response)
 
@@ -53,9 +70,15 @@ class BlockingStructuredClient(RecordingStructuredClient):
         self.release = asyncio.Event()
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> object:
-        self.calls.append((system_prompt, user_content, schema_name))
+        self.calls.append((system_prompt, user_content, schema_name, max_tokens))
         self.started.set()
         await self.release.wait()
         return deepcopy(self.response)
@@ -67,9 +90,15 @@ class SequencedStructuredClient(RecordingStructuredClient):
         self.outcomes = outcomes
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> object:
-        self.calls.append((system_prompt, user_content, schema_name))
+        self.calls.append((system_prompt, user_content, schema_name, max_tokens))
         outcome = self.outcomes[len(self.calls) - 1]
         if isinstance(outcome, Exception):
             raise outcome
@@ -80,9 +109,15 @@ class RequestAwareStructuredClient(RecordingStructuredClient):
     """Return a legal response for the exact ordered scenes in each request."""
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, schema_name: str
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> object:
-        self.calls.append((system_prompt, user_content, schema_name))
+        self.calls.append((system_prompt, user_content, schema_name, max_tokens))
         request = json.loads(user_content)
         return {
             "scenes": [
@@ -92,6 +127,96 @@ class RequestAwareStructuredClient(RecordingStructuredClient):
                         "A": {"mode": "keep"},
                         "B": {"mode": "keep"},
                     },
+                }
+                for scene in request["scenes"]
+            ]
+        }
+
+
+class BatchAwareStructuredClient(RecordingStructuredClient):
+    """Return valid, scene-indexed intents for each independently requested batch."""
+
+    def __init__(
+        self,
+        *,
+        fail_on_calls: frozenset[int] = frozenset(),
+        malformed_on_calls: frozenset[int] = frozenset(),
+        block_on_call: int | None = None,
+    ):
+        super().__init__()
+        self.fail_on_calls = fail_on_calls
+        self.malformed_on_calls = malformed_on_calls
+        self.block_on_call = block_on_call
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.cancelled = asyncio.Event()
+
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
+    ) -> object:
+        self.calls.append((system_prompt, user_content, schema_name, max_tokens))
+        call_number = len(self.calls)
+        if call_number in self.fail_on_calls:
+            raise RuntimeError("batch provider failure")
+        if call_number in self.malformed_on_calls:
+            return {"scenes": []}
+        if call_number == self.block_on_call:
+            self.started.set()
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                raise
+        request = json.loads(user_content)
+        return {
+            "scenes": [
+                {
+                    "scene_id": scene["scene_id"],
+                    "channels": {
+                        "A": {
+                            "mode": "set",
+                            "base_strength": scene["index"] % 41,
+                        },
+                        "B": {"mode": "stop"},
+                    },
+                }
+                for scene in request["scenes"]
+            ]
+        }
+
+
+class KeepBoundaryStructuredClient(RecordingStructuredClient):
+    """Make both channels end a batch with keep after distinct initial states."""
+
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_content: str,
+        schema_name: str,
+        *,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
+    ) -> object:
+        self.calls.append((system_prompt, user_content, schema_name, max_tokens))
+        request = json.loads(user_content)
+        return {
+            "scenes": [
+                {
+                    "scene_id": scene["scene_id"],
+                    "channels": (
+                        {
+                            "A": {"mode": "set", "base_strength": 12},
+                            "B": {"mode": "stop"},
+                        }
+                        if scene["index"] == 0
+                        else {"A": {"mode": "keep"}, "B": {"mode": "keep"}}
+                    ),
                 }
                 for scene in request["scenes"]
             ]
@@ -116,7 +241,7 @@ class RecordingHTTPClient:
         self.response = response
         self.calls: list[tuple[str, dict, dict]] = []
 
-    async def post(self, url: str, *, headers: dict, json: dict):
+    async def post(self, url: str, *, headers: dict, json: dict, timeout=None):
         self.calls.append((url, deepcopy(headers), deepcopy(json)))
         return self.response
 
@@ -179,6 +304,43 @@ def make_story() -> tuple[ImportedStory, StoryMap, str]:
     return story, story_map, second.id
 
 
+def make_batched_story(scene_count: int) -> tuple[ImportedStory, StoryMap, str]:
+    source_hash = "b" * 64
+    text = "".join(chr(0x4E00 + index) for index in range(scene_count))
+    scenes = tuple(
+        StoryScene(
+            id=StoryScene.stable_id(source_hash, 0, index),
+            index=index,
+            start_offset=index,
+            end_offset=index + 1,
+            summary="unit",
+            pace=1.0,
+        )
+        for index in range(scene_count)
+    )
+    chapter = StoryChapter(
+        id=StoryChapter.stable_id(source_hash, 0),
+        index=0,
+        start_offset=0,
+        end_offset=scene_count,
+        title="chapter",
+        summary="chapter",
+        scenes=scenes,
+    )
+    story = ImportedStory(
+        filename="story.txt",
+        extension=".txt",
+        original_bytes=text.encode(),
+        text=text,
+        source_sha256=source_hash,
+    )
+    return (
+        story,
+        StoryMap(source_hash=source_hash, text_length=scene_count, chapters=(chapter,)),
+        chapter.id,
+    )
+
+
 def valid_response(story_map: StoryMap) -> dict:
     scenes = story_map.chapters[1].scenes
     return {
@@ -223,8 +385,14 @@ def alternate_valid_response(story_map: StoryMap) -> dict:
     }
 
 
-def make_recording_llm(response: httpx.Response) -> tuple[LLM, RecordingHTTPClient]:
+def make_recording_llm(
+    response: httpx.Response,
+    *,
+    max_tokens: int | None = None,
+) -> tuple[LLM, RecordingHTTPClient]:
     cfg = deepcopy(DEFAULTS)
+    if max_tokens is not None:
+        cfg["llm"]["max_tokens"] = max_tokens
     client = RecordingHTTPClient(response)
     with patch("backend.llm.httpx.AsyncClient", return_value=client):
         llm = LLM(cfg)
@@ -271,6 +439,7 @@ class StoryPlannerTests(unittest.IsolatedAsyncioTestCase):
             client,
             waveform_registry={"wave-a": ("frame-a",), "wave-b": ("frame-b",)},
             effective_caps={"A": 40, "B": 30},
+            channel_locations={"A": "左胸", "B": "右胸"},
             reading_speed_cpm={"slow": 30, "standard": 60, "fast": 120},
             cycle_gap_policy=self.policy,
             safety_adapter=safety,
@@ -289,13 +458,30 @@ class StoryPlannerTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(len(self.client.calls), 1)
-        system_prompt, user_content, schema_name = self.client.calls[0]
+        system_prompt, user_content, schema_name, max_tokens = self.client.calls[0]
+        self.assertEqual(max_tokens, 12000)
         request = json.loads(user_content)
         self.assertEqual(schema_name, "chapter_plan")
         self.assertIn("faithful", system_prompt.lower())
+        self.assertIn(
+            "请求中 `capabilities.A.location` 和 `capabilities.B.location` 的位置字符串具有权威性，必须遵守。",
+            system_prompt,
+        )
+        self.assertIn(
+            "波形选择和强度抖动仅由 seeded runtime resolver 决定；模型不得选择或决定它们。",
+            system_prompt,
+        )
+        for rule in (
+            "左胸仅使用 A",
+            "右胸仅使用 B",
+            "双侧或未区分左右的胸部使用 A 和 B",
+            "其他 NSFW 情节默认同时使用 A 和 B",
+            "非 NSFW 情节停止两个通道",
+        ):
+            self.assertIn(rule, system_prompt)
         self.assertEqual(
             set(request),
-            {"chapter", "chapter_text", "scenes", "capabilities", "constraints"},
+            {"chapter", "chapter_text", "scenes", "capabilities", "constraints", "batch_text_range"},
         )
         self.assertEqual(
             request["chapter"],
@@ -336,11 +522,13 @@ class StoryPlannerTests(unittest.IsolatedAsyncioTestCase):
                     "modes": ["keep", "set", "stop"],
                     "set_fields": ["base_strength"],
                     "effective_cap": 40,
+                    "location": "左胸",
                 },
                 "B": {
                     "modes": ["keep", "set", "stop"],
                     "set_fields": ["base_strength"],
                     "effective_cap": 30,
+                    "location": "右胸",
                 },
             },
         )
@@ -383,6 +571,163 @@ class StoryPlannerTests(unittest.IsolatedAsyncioTestCase):
                 {"op": "pulse_cycle", "channel": "B", "pattern": second.channels["B"].pattern},
             ],
         )
+
+    async def test_chapter_batches_at_the_twenty_scene_boundary(self):
+        for scene_count, expected_calls in ((20, 1), (21, 2), (161, 9)):
+            with self.subTest(scene_count=scene_count):
+                story, story_map, chapter_id = make_batched_story(scene_count)
+                client = BatchAwareStructuredClient()
+                planner = self.make_planner(client, self.safety)
+
+                plan = await planner.plan(
+                    story, story_map, chapter_id, speed="standard", seed=1
+                )
+
+                self.assertEqual(len(client.calls), expected_calls)
+                self.assertEqual(
+                    [event.scene_id for event in plan.plot_events],
+                    [scene.id for scene in story_map.chapters[0].scenes],
+                )
+                self.assertTrue(
+                    all(max_tokens == 12000 for _, _, _, max_tokens in client.calls)
+                )
+
+    async def test_long_chapter_merges_exact_order_from_bounded_source_ranges(self):
+        story, story_map, chapter_id = make_batched_story(161)
+        client = BatchAwareStructuredClient()
+        planner = self.make_planner(client, self.safety)
+
+        plan = await planner.plan(
+            story, story_map, chapter_id, speed="standard", seed=1
+        )
+
+        chapter = story_map.chapters[0]
+        self.assertEqual(
+            [event.scene_id for event in plan.plot_events],
+            [scene.id for scene in chapter.scenes],
+        )
+        self.assertEqual(
+            [event.channels["A"].base_strength for event in plan.plot_events],
+            [index % 41 for index in range(161)],
+        )
+        self.assertTrue(
+            all(event.channels["B"].mode is DirectiveMode.STOP for event in plan.plot_events)
+        )
+        self.assertEqual(len(client.calls), 9)
+        for batch_index, (_, content, _, _) in enumerate(client.calls):
+            request = json.loads(content)
+            start = batch_index * 20
+            expected_scenes = chapter.scenes[start : start + 20]
+            self.assertLessEqual(len(request["scenes"]), 20)
+            self.assertEqual(
+                [scene["scene_id"] for scene in request["scenes"]],
+                [scene.id for scene in expected_scenes],
+            )
+            self.assertEqual(
+                request["chapter_text"],
+                story.text[
+                    expected_scenes[0].start_offset : expected_scenes[-1].end_offset
+                ],
+            )
+            self.assertEqual(
+                request["batch_text_range"],
+                {
+                    "start_offset": expected_scenes[0].start_offset,
+                    "end_offset": expected_scenes[-1].end_offset,
+                },
+            )
+            self.assertNotEqual(request["chapter_text"], story.text)
+            if batch_index == 0:
+                self.assertNotIn("preceding_scene", request)
+            else:
+                previous_index = start - 1
+                self.assertEqual(
+                    request["preceding_scene"],
+                    {
+                        "scene_id": chapter.scenes[previous_index].id,
+                        "channels": {
+                            "A": {
+                                "mode": "set",
+                                "base_strength": previous_index % 41,
+                            },
+                            "B": {"mode": "stop"},
+                        },
+                    },
+                )
+
+    async def test_boundary_keep_context_carries_effective_independent_channel_states(self):
+        story, story_map, chapter_id = make_batched_story(41)
+        client = KeepBoundaryStructuredClient()
+        planner = self.make_planner(client, self.safety)
+
+        await planner.plan(story, story_map, chapter_id, speed="standard", seed=1)
+
+        second_request = json.loads(client.calls[1][1])
+        self.assertEqual(
+            second_request["preceding_scene"],
+            {
+                "scene_id": story_map.chapters[0].scenes[19].id,
+                "channels": {
+                    "A": {"mode": "set", "base_strength": 12},
+                    "B": {"mode": "stop"},
+                },
+            },
+        )
+
+    async def test_later_batch_failure_does_not_cache_partial_intents_and_can_retry(self):
+        story, story_map, chapter_id = make_batched_story(41)
+        client = BatchAwareStructuredClient(fail_on_calls=frozenset({2}))
+        planner = self.make_planner(client, self.safety)
+
+        with self.assertRaisesRegex(ChapterPlanError, "model"):
+            await planner.plan(
+                story, story_map, chapter_id, speed="standard", seed=1
+            )
+        recovered = await planner.plan(
+            story, story_map, chapter_id, speed="standard", seed=1
+        )
+        cached = await planner.plan(
+            story, story_map, chapter_id, speed="standard", seed=2
+        )
+
+        self.assertEqual(len(client.calls), 5)
+        self.assertEqual(
+            [event.scene_id for event in recovered.plot_events],
+            [event.scene_id for event in cached.plot_events],
+        )
+
+    async def test_later_batch_schema_failure_does_not_cache_partial_intents_and_can_retry(self):
+        story, story_map, chapter_id = make_batched_story(41)
+        client = BatchAwareStructuredClient(malformed_on_calls=frozenset({2}))
+        planner = self.make_planner(client, self.safety)
+
+        with self.assertRaisesRegex(ChapterPlanError, "exactly one entry"):
+            await planner.plan(
+                story, story_map, chapter_id, speed="standard", seed=1
+            )
+        await planner.plan(story, story_map, chapter_id, speed="standard", seed=1)
+        await planner.plan(story, story_map, chapter_id, speed="standard", seed=2)
+
+        self.assertEqual(len(client.calls), 5)
+
+    async def test_cancelling_a_batched_flight_cleans_up_before_retry(self):
+        story, story_map, chapter_id = make_batched_story(41)
+        client = BatchAwareStructuredClient(block_on_call=2)
+        planner = self.make_planner(client, self.safety)
+        planning = asyncio.create_task(
+            planner.plan(story, story_map, chapter_id, speed="standard", seed=1)
+        )
+
+        await asyncio.wait_for(client.started.wait(), timeout=0.2)
+        pending = planner.cancel_pending()
+        with self.assertRaises(asyncio.CancelledError):
+            await planning
+        await asyncio.gather(*pending, return_exceptions=True)
+
+        self.assertTrue(client.cancelled.is_set())
+        self.assertEqual(planner.cancel_pending(), ())
+        await planner.plan(story, story_map, chapter_id, speed="standard", seed=2)
+        self.assertEqual(len(client.calls), 5)
 
     async def test_same_seed_and_speed_produce_same_plan(self):
         first = await self.planner.plan(
@@ -737,6 +1082,65 @@ class StoryPlannerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(rejecting, "player"))
         self.assertFalse(hasattr(rejecting, "device"))
 
+    async def test_disabled_channel_set_reports_safety_rejection_in_dry_run(self):
+        for channel in ("A", "B"):
+            with self.subTest(channel=channel):
+                safety = deepcopy(self.safety.safety)
+                safety.set_channel_enabled(channel, False)
+                before = deepcopy(safety.__dict__)
+                planner = self.make_planner(
+                    RecordingStructuredClient(valid_response(self.story_map)), safety
+                )
+
+                with self.assertRaises(ChapterPlanError) as raised:
+                    await planner.plan(
+                        self.story, self.story_map, self.chapter_id,
+                        speed="standard", seed=88,
+                    )
+
+                self.assertEqual(
+                    getattr(raised.exception, "public_code", None),
+                    "chapter_plan_safety_rejected",
+                )
+                self.assertIn(f"{channel} 通道已手动关闭", str(raised.exception))
+                self.assertEqual(safety.__dict__, before)
+
+    async def test_disabled_channels_can_still_plan_stops_in_dry_run(self):
+        safety = self.safety.safety
+        for channel in ("A", "B"):
+            safety.set_channel_enabled(channel, False)
+        response = valid_response(self.story_map)
+        for scene in response["scenes"]:
+            scene["channels"] = {channel: {"mode": "stop"} for channel in ("A", "B")}
+        before = deepcopy(safety.__dict__)
+
+        plan = await self.make_planner(RecordingStructuredClient(response), safety).plan(
+            self.story, self.story_map, self.chapter_id, speed="standard", seed=88
+        )
+
+        self.assertTrue(all(
+            directive.mode is DirectiveMode.STOP
+            for event in plan.plot_events for directive in event.channels.values()
+        ))
+        self.assertTrue(safety.validate({"op": "stop"})[0])
+        self.assertEqual(safety.__dict__, before)
+
+    async def test_estop_reports_safety_rejection_without_resuming_output(self):
+        safety = self.safety.safety
+        safety.estop()
+        before = deepcopy(safety.__dict__)
+
+        with self.assertRaises(ChapterPlanError) as raised:
+            await self.planner.plan(
+                self.story, self.story_map, self.chapter_id, speed="standard", seed=88
+            )
+
+        self.assertEqual(
+            getattr(raised.exception, "public_code", None),
+            "chapter_plan_safety_rejected",
+        )
+        self.assertEqual(safety.__dict__, before)
+
     async def test_source_map_and_chapter_identity_fail_before_model_request(self):
         wrong_story = ImportedStory(
             filename=self.story.filename,
@@ -819,6 +1223,166 @@ class StoryPlannerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StructuredLLMTests(unittest.IsolatedAsyncioTestCase):
+    async def test_explicit_length_signal_precedes_missing_message_validation(self):
+        llm, _ = make_recording_llm(httpx.Response(200, json={"choices": [{"finish_reason": "length"}]}))
+        with self.assertRaises(StructuredResponseError) as caught:
+            await llm.complete_json("rules", "input", "chapter_plan")
+        self.assertEqual(caught.exception.code, "output_truncated")
+
+    async def test_retry_after_dates_numbers_and_network_exception_redaction(self):
+        from datetime import datetime, timezone
+        fixed = datetime(2026, 9, 9, tzinfo=timezone.utc)
+        for value, expected in (("2", 2), ("NaN", None), ("Infinity", None), ("-1", None),
+                                ("invalid", None), ("Wed, 09 Sep 2026 00:00:10 GMT", 10)):
+            llm, _ = make_recording_llm(httpx.Response(429, headers={"Retry-After": value}))
+            with patch("backend.llm.datetime") as clock:
+                clock.now.return_value = fixed
+                with self.assertRaises(StructuredResponseError) as caught:
+                    await llm.complete_json("rules", "input", "chapter_plan")
+            self.assertEqual(caught.exception.retry_after_s, expected)
+        llm, client = make_recording_llm(httpx.Response(200))
+        for error in (httpx.ConnectError("private-marker"), httpx.ReadTimeout("private-marker")):
+            client.post = AsyncMock(side_effect=error)
+            with self.assertRaises(StructuredResponseError) as caught:
+                await llm.complete_json("rules", "input", "chapter_plan")
+            self.assertEqual(caught.exception.code, "transient")
+            self.assertIsNone(caught.exception.__cause__)
+            self.assertTrue(caught.exception.__suppress_context__)
+            self.assertNotIn("private-marker", str(caught.exception))
+
+    async def test_structured_failure_classification_and_redaction(self):
+        cases = [(status, {}, code) for status, code in (
+            (413, "request_too_large"), (408, "transient"), (429, "transient"),
+            (500, "transient"), (502, "transient"), (503, "transient"), (504, "transient"),
+            (401, "authentication"), (403, "authentication"), (400, "invalid_response"))]
+        cases += [(200, {"error": {"code": code, "message": "private-marker"}}, expected)
+                  for code, expected in (("context_length_exceeded", "request_too_large"),
+                                         ("request_too_large", "request_too_large"),
+                                         ("unknown", "invalid_response"))]
+        cases += [(200, {"choices": [{"native_finish_reason": "length", "message": {"content": '{}'}}]}, "output_truncated"),
+                  (200, {"choices": [{"message": {"refusal": "private-marker", "content": '{}'}}]}, "refused"),
+                  (200, {"choices": [{"finish_reason": "content_filter", "message": {"content": '{}'}}]}, "refused")]
+        for status, document, expected in cases:
+            with self.subTest(status=status, expected=expected):
+                llm, client = make_recording_llm(httpx.Response(status, json=document, headers={"Retry-After": "2"}))
+                with self.assertRaises(StructuredResponseError) as caught:
+                    await llm.complete_json("rules", "input", "chapter_plan")
+                error = caught.exception
+                self.assertEqual(error.code, expected)
+                self.assertEqual(error.retryable, expected == "transient")
+                self.assertEqual(error.splittable, expected in ("output_truncated", "request_too_large"))
+                self.assertNotIn("private-marker", str(error))
+                self.assertIsNone(error.__cause__)
+                self.assertFalse(hasattr(error, "response"))
+                self.assertEqual(len(client.calls), 1)
+
+    async def test_duplicate_keys_and_nonfinite_numbers_are_rejected(self):
+        for content in ('{"a":1,"a":2}', '{"a":NaN}', '{"a":Infinity}', '{"a":-Infinity}'):
+            llm, _ = make_recording_llm(httpx.Response(200, json={"choices": [{"message": {"content": content}}]}))
+            with self.assertRaises(StructuredResponseError):
+                await llm.complete_json("rules", "input", "chapter_plan")
+
+    async def test_exponent_overflow_is_rejected_without_retry(self):
+        for content in ('{"a":1e999}', '{"a":-1e999}'):
+            with self.subTest(sign=content[5]):
+                llm, client = make_recording_llm(httpx.Response(200, json={"choices": [{"message": {"content": content}}]}))
+                with self.assertRaises(StructuredResponseError) as caught:
+                    await llm.complete_json("rules", "input", "chapter_plan")
+                self.assertEqual(caught.exception.code, "invalid_response")
+                self.assertEqual(len(client.calls), 1)
+
+    async def test_oversized_json_integer_has_controlled_error_without_retry(self):
+        content = '{"value":' + '9' * 5000 + '}'
+        llm, client = make_recording_llm(httpx.Response(200, json={"choices": [{"message": {"content": content}}]}))
+        with self.assertRaises(Exception) as caught:
+            await llm.complete_json("synthetic rules", "synthetic input", "chapter_plan")
+        error = caught.exception
+        self.assertIsInstance(error, StructuredResponseError)
+        self.assertEqual(error.code, "invalid_response")
+        self.assertIsNone(error.__cause__)
+        self.assertNotIn(content, str(error))
+        self.assertFalse(hasattr(error, "response"))
+        self.assertEqual(len(client.calls), 1)
+
+    async def test_identity_matches_parameters_and_timeout_override_is_optional(self):
+        llm, client = make_recording_llm(httpx.Response(200, json={"choices": [{"message": {"content": '{}'}}]}))
+        llm.api_key = "synthetic-credential-marker"
+        original = client.post
+        options_seen = []
+        async def post(url, **options):
+            options_seen.append(dict(options))
+            options.pop("timeout", None)
+            return await original(url, **options)
+        client.post = post
+        await llm.complete_json("rules", "input", "chapter_plan", max_tokens=12000, timeout_s=7)
+        await llm.complete_json("rules", "input", "chapter_plan")
+        self.assertEqual(options_seen[0]["timeout"], 7)
+        self.assertNotIn("timeout", options_seen[1])
+        identity = llm.structured_identity(max_tokens=12000)
+        self.assertEqual(len(identity["provider_sha256"]), 64)
+        payload = dict(client.calls[0][2])
+        payload.pop("messages")
+        self.assertEqual(identity["parameters"], payload)
+        self.assertNotIn(llm.api_key, json.dumps(identity))
+
+    async def test_length_rejects_even_valid_json_without_retry(self):
+        response = httpx.Response(200, json={"choices": [{
+            "finish_reason": "length", "message": {"content": '{"scenes":[]}'},
+        }]})
+        llm, client = make_recording_llm(response)
+        with self.assertRaises(StructuredResponseError) as caught:
+            await llm.complete_json("synthetic rules", "synthetic input", "chapter_plan")
+        self.assertEqual(caught.exception.code, "output_truncated")
+        self.assertEqual(len(client.calls), 1)
+
+    async def test_complete_json_rejects_invalid_output_limit_overrides_before_request(self):
+        response = httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"scenes":[]}'}}]},
+        )
+        for invalid_limit in (True, False, 0, -1, 1.5, "12000"):
+            with self.subTest(invalid_limit=invalid_limit):
+                llm, client = make_recording_llm(response)
+
+                with self.assertRaisesRegex(StructuredResponseError, "output limit"):
+                    await llm.complete_json(
+                        "system",
+                        "selected chapter",
+                        "chapter_plan",
+                        max_tokens=invalid_limit,
+                    )
+
+                self.assertEqual(client.calls, [])
+
+    async def test_complete_json_uses_requested_output_limit(self):
+        response = httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"scenes":[]}'}}]},
+        )
+
+        llm, client = make_recording_llm(response)
+
+        await llm.complete_json(
+            "system", "selected chapter", "chapter_plan", max_tokens=12000
+        )
+
+        self.assertEqual(len(client.calls), 1)
+        _, _, payload = client.calls[0]
+        self.assertEqual(payload["max_tokens"], 12000)
+
+    async def test_complete_json_keeps_configured_output_limit_by_default(self):
+        response = httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"scenes":[]}'}}]},
+        )
+        llm, client = make_recording_llm(response, max_tokens=3000)
+
+        await llm.complete_json("system", "selected chapter", "chapter_plan")
+
+        self.assertEqual(len(client.calls), 1)
+        _, _, payload = client.calls[0]
+        self.assertEqual(payload["max_tokens"], 3000)
+
     async def test_complete_json_makes_exactly_one_structured_request(self):
         response = httpx.Response(
             200,

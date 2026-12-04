@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal
 
+from backend.output_multiplier import DEFAULT_OUTPUT_PERCENT
 from backend.timeline.models import SCHEMA_VERSION, SessionStatus
 from backend.timeline.replay_store import ReplaySummary
 from backend.timeline.session import (
@@ -27,6 +29,18 @@ _RESUME_POSITIONS = ("current", "chapter_start", "beginning")
 
 class NovelSessionError(RuntimeError):
     """A novel session transition was rejected before safe playback."""
+
+
+class NovelSessionAtFinalUnitError(NovelSessionError):
+    """The manual reader is already displaying its final validated unit."""
+
+    public_code = "story_at_final_unit"
+
+
+class NovelSessionAtBookEndError(NovelSessionError):
+    """The current final unit belongs to the final chapter of the story."""
+
+    public_code = "story_at_book_end"
 
 
 class NovelSessionStatus(str, Enum):
@@ -52,6 +66,22 @@ class NovelSessionState:
     reader_start_offset: int | None = None
     reader_end_offset: int | None = None
     progress: float = 0.0
+    current_unit_index: int | None = None
+    displayed_unit_count: int = 0
+    total_unit_count: int = 0
+    has_next: bool = False
+    displayed_unit_ranges: tuple[tuple[int, str, int, int], ...] = ()
+    output_percent: dict[str, int] = field(default_factory=lambda: dict.fromkeys(("A", "B"), DEFAULT_OUTPUT_PERCENT))
+
+
+@dataclass(frozen=True, slots=True)
+class NovelChapterTransition:
+    """Read-only data required to plan the chapter following a final unit."""
+
+    story: ImportedStory
+    story_map: StoryMap
+    next_chapter_id: str | None
+    speed: str
 
 
 class NovelSessionController:
@@ -105,6 +135,7 @@ class NovelSessionController:
         *,
         source_encoding: str | None = None,
         dlc_version: str | None = None,
+        output_percent: Mapping[str, int] | None = None,
     ) -> NovelSessionState:
         async with self._lock:
             try:
@@ -161,16 +192,93 @@ class NovelSessionController:
                 self._chapter = chapter
                 self._plan = plan
                 self._phase = NovelSessionStatus.VALIDATED
-                await self._session.start_planned(
+                await self._session.start_manual_planned(
                     plot_events=plan.plot_events,
                     chapter_duration_ms=plan.chapter_duration_ms,
                     seed=plan.seed,
                     cycle_gap_policy=plan.timeline_request.cycle_gap_policy,
                     archive=archive,
+                    output_percent=output_percent,
                 )
             finally:
                 self._reconcile_with_session()
             return self.to_state()
+
+    async def next(self) -> NovelSessionState:
+        """Advance the single authoritative manual timeline cursor once."""
+
+        async with self._lock:
+            try:
+                self._reconcile_with_session()
+                if self._phase is not NovelSessionStatus.RUNNING or self._plan is None:
+                    raise NovelSessionError("no running novel session to advance")
+                try:
+                    await self._session.advance_manual_planned()
+                except RuntimeError as exc:
+                    if str(exc) == "manual planned session is at the final event":
+                        raise NovelSessionAtFinalUnitError(
+                            "the novel session is at the final unit"
+                        ) from exc
+                    raise NovelSessionError("novel unit transition failed") from exc
+            finally:
+                self._reconcile_with_session()
+            return self.to_state()
+
+    async def previous(self) -> NovelSessionState:
+        """Clear output before restoring the preceding presentation page's plan."""
+        async with self._lock:
+            try:
+                self._reconcile_with_session()
+                cursor = self._session.to_state().cursor
+                if (self._phase is not NovelSessionStatus.RUNNING or self._story is None
+                        or not self._story.presentation_page_ends or cursor <= 0):
+                    raise NovelSessionError("no preceding presentation page")
+                self._phase = NovelSessionStatus.FINISHING
+                await self._session.pause()
+                await self._session.resume_planned(cursor - 1)
+            finally:
+                self._reconcile_with_session()
+            return self.to_state()
+
+    def final_unit_transition(self) -> NovelChapterTransition | None:
+        """Return the adjacent chapter input only while displaying a final unit."""
+
+        self._reconcile_with_session()
+        story = self._story
+        story_map = self._story_map
+        chapter = self._chapter
+        plan = self._plan
+        if (
+            self._phase is not NovelSessionStatus.RUNNING
+            or story is None
+            or story_map is None
+            or chapter is None
+            or plan is None
+        ):
+            raise NovelSessionError("no running novel session to transition")
+        if self._session.to_state().cursor < len(chapter.scenes) - 1:
+            return None
+        chapter_index = next(
+            (
+                index
+                for index, item in enumerate(story_map.chapters)
+                if item.id == chapter.id
+            ),
+            None,
+        )
+        if chapter_index is None:
+            raise NovelSessionError("current novel chapter is not in the story map")
+        next_chapter = (
+            story_map.chapters[chapter_index + 1]
+            if chapter_index + 1 < len(story_map.chapters)
+            else None
+        )
+        return NovelChapterTransition(
+            story=story,
+            story_map=story_map,
+            next_chapter_id=(next_chapter.id if next_chapter is not None else None),
+            speed=plan.speed,
+        )
 
     async def pause(self) -> NovelSessionState:
         async with self._lock:
@@ -288,7 +396,8 @@ class NovelSessionController:
             return NovelSessionState(status=self._phase)
 
         physical = self._session.to_state()
-        cursor = min(max(physical.cursor, 0), len(plan.plot_events) - 1)
+        total_unit_count = len(chapter.scenes)
+        cursor = min(max(physical.cursor, 0), total_unit_count - 1)
         current_scene_id = physical.current_event_id
         event = next(
             (
@@ -310,7 +419,7 @@ class NovelSessionController:
         )
         progress = 0.0
         if event is not None:
-            progress = (cursor + 1) / len(plan.plot_events)
+            progress = (cursor + 1) / total_unit_count
         return NovelSessionState(
             status=self._phase,
             source_hash=story.source_sha256,
@@ -322,6 +431,19 @@ class NovelSessionController:
             reader_start_offset=(scene.start_offset if scene is not None else None),
             reader_end_offset=(scene.end_offset if scene is not None else None),
             progress=progress,
+            current_unit_index=(cursor if event is not None else None),
+            displayed_unit_count=(cursor + 1 if event is not None else 0),
+            total_unit_count=total_unit_count,
+            has_next=(event is not None and cursor + 1 < total_unit_count),
+            output_percent=dict(self._session.output_percent),
+            displayed_unit_ranges=(
+                tuple(
+                    (index, item.id, item.start_offset, item.end_offset)
+                    for index, item in enumerate(chapter.scenes[: cursor + 1])
+                )
+                if event is not None
+                else ()
+            ),
         )
 
     @staticmethod

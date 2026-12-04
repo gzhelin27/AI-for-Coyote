@@ -12,13 +12,25 @@ from .offline_analysis import (
 )
 from .source import StorySourceEncoding, StorySourceError, StorySourceLoader
 from .session import (
+    NovelSessionAtBookEndError,
+    NovelChapterTransition,
     NovelSessionController,
     NovelSessionError,
     NovelSessionState,
     NovelSessionStatus,
 )
 
+from .preparation import WholeBookPreparer
+from .preparation_models import PreparedBook, PreparationBudget, PreparationError, PreparationProgress
+from .preparation_store import PreparationStore
+
 __all__ = (
+    "WholeBookPreparer",
+    "PreparedBook",
+    "PreparationBudget",
+    "PreparationError",
+    "PreparationProgress",
+    "PreparationStore",
     "AnalysisKey",
     "AnalysisLookup",
     "AnalysisStore",
@@ -28,6 +40,8 @@ __all__ = (
     "OFFLINE_PRODUCER",
     "OfflineAnalysisError",
     "OfflineAnalysisImporter",
+    "NovelSessionAtBookEndError",
+    "NovelChapterTransition",
     "NovelSessionController",
     "NovelSessionError",
     "NovelSessionState",

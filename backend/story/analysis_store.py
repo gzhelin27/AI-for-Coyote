@@ -360,7 +360,9 @@ class AnalysisStore:
                 child.close()
 
     def _write_atomically(
-        self, target_name: str, document: dict[str, object]
+        self, target_name: str, document: dict[str, object] | bytes,
+        *, maximum_size: int = _MAX_CACHE_BYTES, commit_on_replace: bool = False,
+        create_only: bool = False,
     ) -> None:
         temporary_name: str | None = None
         descriptor: int | None = None
@@ -386,23 +388,45 @@ class AnalysisStore:
             view = _DirectoryHandle(descriptor)
             details = self._verify_opened_child(view, temporary_name)
             identity = details.st_dev, details.st_ino
-            writer = _BoundedUtf8Writer(descriptor, _MAX_CACHE_BYTES)
-            json.dump(
-                document,
-                writer,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
+            writer = _BoundedUtf8Writer(descriptor, maximum_size)
+            if isinstance(document, bytes):
+                # CSV export shares the same pinned, bounded atomic file primitives.
+                writer.write(document.decode("utf-8"))
+            else:
+                json.dump(
+                    document,
+                    writer,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
             os.fsync(descriptor)
             self._verify_root()
             self._verify_opened_child(view, temporary_name, identity)
-            self._replace_relative(descriptor, temporary_name, target_name)
+            if create_only:
+                self._install_relative(descriptor, temporary_name, target_name)
+            else:
+                self._replace_relative(descriptor, temporary_name, target_name)
             renamed = True
+            if commit_on_replace:
+                # A user-owned record is committed at atomic replacement. Unlike a
+                # rebuildable cache, never delete it on a post-commit flush error.
+                committed = True
+                try:
+                    self._fsync_directory()
+                except OSError:
+                    pass
+                return
             self._verify_root()
-            self._verify_opened_child(view, target_name, identity)
+            if create_only:
+                with self._open_existing(target_name) as installed:
+                    self._verify_opened_child(installed, target_name, identity)
+            else:
+                self._verify_opened_child(view, target_name, identity)
             self._fsync_directory()
             committed = True
+        except FileExistsError:
+            raise
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             if isinstance(exc, AnalysisStoreError):
                 raise
@@ -424,6 +448,18 @@ class AnalysisStore:
                     os.close(descriptor)
                 except OSError:
                     pass
+
+    def _install_relative(self, descriptor: int, temporary_name: str, target_name: str) -> None:
+        """Atomically install a completed file only if its final name is absent."""
+        if os.name == "nt":
+            self._rename_windows_handle(descriptor, target_name, replace_existing=False)
+            return
+        if os.link not in os.supports_dir_fd:
+            raise AnalysisStoreError("safe relative file installation is unavailable")
+        root_descriptor = self._require_root().handle.fileno()
+        os.link(temporary_name, target_name, src_dir_fd=root_descriptor,
+                dst_dir_fd=root_descriptor, follow_symlinks=False)
+        os.unlink(temporary_name, dir_fd=root_descriptor)
 
     def _replace_relative(
         self, descriptor: int, temporary_name: str, target_name: str

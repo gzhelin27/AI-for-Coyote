@@ -9,7 +9,7 @@
 import asyncio
 import contextlib
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import wraps
 import io
 import json
@@ -44,7 +44,7 @@ from .config import (
     save_device_channels,
 )
 from .game_loop import GameLoop
-from .llm import LLM
+from .llm import LLM, StructuredResponseError
 from .logging_utils import setup_logging
 from .provenance import dlc_provenance, runtime_content_fingerprint
 from .relay_client import RelayClient
@@ -55,6 +55,7 @@ from .story import (
     AnalysisLookup,
     AnalysisStore,
     ImportedStory,
+    NovelSessionAtBookEndError,
     NovelSessionController,
     NovelSessionError,
     NovelSessionState,
@@ -63,7 +64,16 @@ from .story import (
     StorySourceLoader,
     offline_analysis_key,
 )
-from .story.planner import ChapterPlanError, ChapterPlanner
+from .story.planner import ChapterPlanError, ChapterPlanner, ChapterPlanSafetyError, ValidatedChapterPlan
+from .story.adjustments import (MAX_BYTES as MAX_ADJUSTMENT_BYTES, AdjustmentError, apply_adjustments, ensure_adjustments_file,
+                                restore_adjustments, save_adjustments)
+from .story.pptx import load_pptx_story, presentation_map
+from .story.preview import PreviewStore, PreviewError
+from .story.preview_api import install_preview_routes
+from .story.preparation import WholeBookPreparer
+from .story.preparation_models import PreparedBook, PreparationBudget, PreparationError, PreparationProgress
+from .story.preparation_store import PreparationStore, PreparationStorageError
+from .story.intent_identity import canonical_sha256, intent_fingerprint
 from .story.source_store import (
     PinnedStorySourceStore,
     StoredStorySource,
@@ -91,6 +101,7 @@ class _StorySourceRecord:
     story: ImportedStory
     encoding: str
     storage_path: Path
+    preview_file_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +112,10 @@ class _StoryRuntimeSignature:
     dlc_version: str
     waveforms: tuple[str, ...]
     caps: tuple[tuple[str, int], ...]
+    locations: tuple[tuple[str, str], ...]
+    parameter_identity: str
+    waveform_identity: str
+    local_settings_identity: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +143,8 @@ class _StoryAnalysisInspection:
     source_generation: int
     runtime_identity: _StoryRuntimeIdentity
     lookup: AnalysisLookup
+    preparation_planner: ChapterPlanner | None = None
+    preparation_fingerprint: str | None = None
 
 
 @dataclass(slots=True)
@@ -154,6 +171,27 @@ class _StoryPlanningContext:
     runtime_identity: _StoryRuntimeIdentity
     runtime_signature: _StoryRuntimeSignature
     runtime_owner: _StoryRuntimeOwner
+
+
+@dataclass(slots=True)
+class _StoryPreparationContext:
+    task_id: str
+    operation_id: str
+    source_id: str
+    generation: int
+    runtime_identity: _StoryRuntimeIdentity
+    runtime_owner: _StoryRuntimeOwner
+    fingerprint: str
+    story_map: StoryMap
+    planner: ChapterPlanner
+    budget: PreparationBudget
+    start_revision: int
+    cancelled: bool = False
+
+
+def _missing_preparation(source_id=None, generation=0, revision=0):
+    return PreparationProgress(None, source_id, generation, revision, "missing", 0, 0, 0, 0,
+                               None, None, None, "idle", 0, None)
 
 
 class _StoryConflict(RuntimeError):
@@ -317,7 +355,10 @@ def _story_source_payload(record: _StorySourceRecord) -> dict[str, object]:
     return {
         "source_id": record.source_id,
         "filename": story.filename,
-        "extension": story.extension,
+        "extension": story.original_extension or story.extension,
+        "snapshot_extension": story.extension,
+        "content_type": "presentation" if story.presentation_page_ends else "novel",
+        "page_count": len(story.presentation_page_ends),
         "encoding": record.encoding,
         "hash_prefix": story.source_sha256[:12],
         "text_length": len(story.text),
@@ -334,7 +375,7 @@ def _story_analysis_payload(
     return {
         "status": status,
         "hash_prefix": record.story.source_sha256[:12],
-        "analysis_version": OFFLINE_ANALYSIS_VERSION,
+        "analysis_version": "presentation-pages-v1" if record.story.presentation_page_ends else OFFLINE_ANALYSIS_VERSION,
         "dlc_version": (
             dlc_version
             if dlc_version is not None
@@ -372,6 +413,11 @@ def _novel_session_payload(session: NovelSessionState) -> dict[str, object]:
         "reader_start_offset": session.reader_start_offset,
         "reader_end_offset": session.reader_end_offset,
         "progress": session.progress,
+        "current_unit_index": session.current_unit_index,
+        "displayed_unit_count": session.displayed_unit_count,
+        "total_unit_count": session.total_unit_count,
+        "has_next": session.has_next,
+        "output_percent": session.output_percent,
     }
 
 
@@ -387,7 +433,27 @@ def _idle_novel_session_payload() -> dict[str, object]:
         "reader_start_offset": None,
         "reader_end_offset": None,
         "progress": 0.0,
+        "current_unit_index": None,
+        "displayed_unit_count": 0,
+        "total_unit_count": 0,
+        "has_next": False,
     }
+
+
+def _displayed_unit_ranges_payload(
+    session: NovelSessionState,
+) -> list[dict[str, object]]:
+    """Expose only source offsets already reached by the physical cursor."""
+
+    return [
+        {
+            "unit_index": index,
+            "scene_id": scene_id,
+            "start_offset": start_offset,
+            "end_offset": end_offset,
+        }
+        for index, scene_id, start_offset, end_offset in session.displayed_unit_ranges
+    ]
 
 
 def _story_record(state: "AppState", source_id: str) -> _StorySourceRecord | None:
@@ -401,6 +467,56 @@ def _story_record(state: "AppState", source_id: str) -> _StorySourceRecord | Non
 def _active_story_record(state: "AppState") -> _StorySourceRecord | None:
     source_id = getattr(state, "active_story_source_id", None)
     return _story_record(state, source_id) if isinstance(source_id, str) else None
+
+
+def _verify_story_source_file(record, max_bytes):
+    if _path_is_redirect(record.storage_path):
+        raise PreparationError("preparation_cache_changed")
+    try:
+        with record.storage_path.open("rb") as source:
+            raw = source.read(max_bytes + 1)
+    except OSError:
+        raise PreparationError("preparation_cache_changed") from None
+    if raw != record.story.original_bytes:
+        raise PreparationError("preparation_cache_changed")
+
+
+def _assert_story_execution_identity(state: "AppState", *, validate_plans: bool = True) -> None:
+    record = _active_story_record(state)
+    book = getattr(state, "story_prepared_book", None)
+    if getattr(state, "story_reader_identity_invalidated", False):
+        raise PreparationError("preparation_conditions_changed")
+    if record is None or book is None:
+        raise PreparationError("preparation_incomplete")
+    live = state._story_runtime_signature(dlc_version=state.story_dlc_version)
+    if (state.story_planner_signature != live
+            or state.story_preparation_progress.generation != state.story_source_generation
+            or state.story_preparation_progress.source_id != record.source_id):
+        state.story_reader_identity_invalidated = state.novel_session.plan is not None
+        state.story_prepared_book = None
+        raise PreparationError("preparation_conditions_changed")
+    prepared_identity = getattr(state, "story_prepared_identity", None)
+    if (prepared_identity is None
+            or prepared_identity.source_generation != state.story_source_generation
+            or prepared_identity.runtime_identity != state.story_runtime_identity
+            or prepared_identity.preparation_planner is not state.chapter_planner
+            or prepared_identity.preparation_fingerprint != book.fingerprint
+            or prepared_identity.lookup.story_map.source_hash != record.story.source_sha256):
+        state.story_prepared_book = None
+        raise PreparationError("preparation_cache_changed")
+    active_plan = state.novel_session.plan
+    if active_plan is not None and book.plans.get(active_plan.chapter_id) is not active_plan:
+        state.story_reader_identity_invalidated = True
+        raise PreparationError("preparation_conditions_changed")
+    if validate_plans:
+        if state.story_preparation_progress.adjustments_error:
+            raise AdjustmentError(state.story_preparation_progress.adjustments_error)
+        for plan in book.plans.values():
+            state.chapter_planner.validate_plan(plan)
+
+
+def _assert_story_next_identity(state: "AppState") -> None:
+    _assert_story_execution_identity(state)
 
 
 def _inspect_import_story_analysis(
@@ -417,10 +533,16 @@ def _inspect_import_story_analysis(
         waveform_policy=waveform_policy,
     )
     key = offline_analysis_key(story, dlc_version)
+    lookup = analysis_store.inspect(key)
+    if story.presentation_page_ends:
+        expected = presentation_map(story)
+        if lookup.status != "ready" or lookup.story_map != expected:
+            analysis_store.save(key, expected)
+            lookup = analysis_store.inspect(key)
     return _StoryImportInspection(
         dlc_version=dlc_version,
         key=key,
-        lookup=analysis_store.inspect(key),
+        lookup=lookup,
     )
 
 
@@ -466,6 +588,7 @@ def _story_full_state(state: "AppState") -> dict[str, object]:
             "analysis": None,
             "chapters": [],
             "session": session_payload,
+            "preparation": asdict(getattr(state, "story_preparation_progress", _missing_preparation())),
         }
     lookup = state._cached_story_analysis(record)
     chapters = (
@@ -478,6 +601,7 @@ def _story_full_state(state: "AppState") -> dict[str, object]:
         "analysis": _story_analysis_payload(state, record, lookup.status),
         "chapters": chapters,
         "session": session_payload,
+            "preparation": asdict(getattr(state, "story_preparation_progress", _missing_preparation())),
     }
 
 
@@ -503,9 +627,21 @@ def _analysis_error_response(
 
 
 def _story_transition_error(state: "AppState", exc: Exception) -> JSONResponse:
+    if isinstance(exc, PreparationError):
+        return JSONResponse({"code": exc.code, "error": exc.code}, status_code=409)
+    if isinstance(exc, PreparationStorageError):
+        return JSONResponse({"code": "preparation_storage_failed", "error": "preparation_storage_failed"}, status_code=409)
     if isinstance(exc, _StoryConflict):
         return JSONResponse(
             {"code": exc.code, "error": exc.message}, status_code=409
+        )
+    if isinstance(exc, ChapterPlanSafetyError):
+        return JSONResponse(
+            {
+                "code": exc.public_code,
+                "error": "chapter output rejected by current safety settings",
+            },
+            status_code=422,
         )
     if isinstance(exc, ChapterPlanError):
         return JSONResponse(
@@ -520,7 +656,7 @@ def _story_transition_error(state: "AppState", exc: Exception) -> JSONResponse:
     if isinstance(exc, NovelSessionError):
         return JSONResponse(
             {
-                "code": "story_transition_invalid",
+                "code": getattr(exc, "public_code", "story_transition_invalid"),
                 "error": "story transition is not available",
             },
             status_code=409,
@@ -539,6 +675,7 @@ def _guard_story_runtime_change(state: "AppState"):
         @wraps(endpoint)
         async def guarded(*args, **kwargs):
             owner: _StoryRuntimeOwner | None = None
+            await state._settle_preparation_for_mutation("dlc")
             async with state.timeline_transition_lock:
                 planning = state.story_planning_task is not None
                 if state._story_runtime_is_busy():
@@ -648,6 +785,19 @@ class AppState:
         self.story_source_loader = StorySourceLoader(max_bytes=max_source_bytes)
         self.story_source_max_bytes = max_source_bytes
         self.story_analysis_store = AnalysisStore(story_analysis_directory)
+        preparation_directory = _story_data_directory(
+            str((story_analysis_directory / "preparation").relative_to(PROJECT_ROOT)),
+            "story preparation directory")
+        self.story_preparation_store = PreparationStore(preparation_directory)
+        self.story_preparation = None
+        self.story_preparation_task = None
+        self.story_prepared_book = None
+        self.story_prepared_identity: _StoryAnalysisInspection | None = None
+        self.story_preparation_progress = _missing_preparation()
+        self.story_preparation_start_revision = 0
+        self.story_reader_identity_invalidated = False
+        self.story_preparation_operations = {}
+        self.story_start_operations = {}
         self.story_analysis_lookups: dict[
             tuple[str, str, _StoryRuntimeIdentity], AnalysisLookup
         ] = {}
@@ -656,6 +806,8 @@ class AppState:
         self.story_source_generation = 0
         self.story_planning_task: asyncio.Task | None = None
         self.story_planning_context: _StoryPlanningContext | None = None
+        self.story_next_in_flight = False
+        self.story_transition_interrupted = False
         self.story_runtime_owner: _StoryRuntimeOwner | None = None
         self.story_source_store_task: asyncio.Task | None = None
         self.story_source_io_tasks: set[asyncio.Task] = set()
@@ -710,6 +862,17 @@ class AppState:
         return revision
 
     def _invalidate_story_runtime_identity(self) -> None:
+        self.story_preparation_start_revision = getattr(self, "story_preparation_start_revision", 0) + 1
+        self.story_prepared_book = None
+        progress = getattr(self, "story_preparation_progress", None)
+        if progress is not None and progress.status == "ready":
+            self._publish_preparation_now(replace(progress, status="failed", error_code="preparation_conditions_changed"))
+        novel = getattr(self, "novel_session", None)
+        if novel is not None and novel.plan is not None:
+            self.story_reader_identity_invalidated = True
+        context = getattr(self, "story_preparation", None)
+        if context is not None and self.timeline_transition_lock.locked():
+            self._cancel_story_preparation_now("identity")
         self.story_runtime_identity_revision = (
             self._story_runtime_identity_revision_value() + 1
         )
@@ -775,7 +938,7 @@ class AppState:
         return True
 
     async def _derive_story_runtime_identity_offloop(
-        self,
+        self, *, owned_io: set[asyncio.Task] | None = None,
     ) -> _StoryRuntimeIdentity | None:
         for attempt in range(2):
             revision = self._story_runtime_identity_revision_value()
@@ -791,7 +954,13 @@ class AppState:
                 ),
                 name=f"story-runtime-identity-{attempt}",
             )
-            dlc_version = await asyncio.shield(task)
+            if owned_io is None:
+                dlc_version = await asyncio.shield(task)
+            else:
+                owned_io.add(task)
+                dlc_version, cancelled = await self._await_story_io_task(task)
+                if cancelled:
+                    raise asyncio.CancelledError()
             if not isinstance(dlc_version, str) or not dlc_version:
                 raise RuntimeError("story runtime identity returned an invalid result")
             signature = replace(signature_seed, dlc_version=dlc_version)
@@ -866,7 +1035,7 @@ class AppState:
         ] = published
 
     async def _inspect_story_analysis_offloop(
-        self, record: _StorySourceRecord
+        self, record: _StorySourceRecord, *, owned_io: set[asyncio.Task] | None = None,
     ) -> _StoryAnalysisInspection:
         captured_identity = self._ensure_story_runtime_identity()
         cfg_snapshot = deepcopy(self.cfg)
@@ -884,7 +1053,13 @@ class AppState:
             ),
             name=f"story-analysis-inspect-{record.source_id}",
         )
-        inspected = await asyncio.shield(task)
+        if owned_io is None:
+            inspected = await asyncio.shield(task)
+        else:
+            owned_io.add(task)
+            inspected, cancelled = await self._await_story_io_task(task)
+            if cancelled:
+                raise asyncio.CancelledError()
         if not isinstance(inspected, _StoryImportInspection):
             raise RuntimeError("story analysis inspection returned an invalid result")
         inspection_identity = _StoryRuntimeIdentity(
@@ -893,7 +1068,7 @@ class AppState:
                 captured_identity.signature, dlc_version=inspected.dlc_version
             ),
         )
-        current_identity = await self._derive_story_runtime_identity_offloop()
+        current_identity = await self._derive_story_runtime_identity_offloop(owned_io=owned_io)
         inspection = _StoryAnalysisInspection(
             key=inspected.key,
             dlc_version=inspected.dlc_version,
@@ -964,6 +1139,11 @@ class AppState:
         transport = getattr(self.llm, "client", self.llm)
         return _StoryRuntimeSignature(
             client_identity=(id(self.llm), id(transport)),
+            parameter_identity=canonical_sha256(self.llm.structured_identity(max_tokens=12000))
+                if callable(getattr(self.llm, "structured_identity", None)) else "unavailable",
+            waveform_identity=canonical_sha256(self.safety.presets),
+            local_settings_identity=canonical_sha256({"speeds": self.cfg["story"]["reading_speed_cpm"],
+                "jitter": self.cfg["timeline"]["strength_jitter"], "cycle_gap": self.cfg["timeline"]["cycle_gap"]}),
             model=model,
             prompt_version=OFFLINE_ANALYSIS_VERSION,
             dlc_version=(
@@ -976,6 +1156,19 @@ class AppState:
                 (channel, self.safety.cap_for(channel))
                 for channel in ("A", "B")
             ),
+            locations=tuple(
+                (
+                    channel,
+                    str(
+                        (self.cfg["device_channels"].get(channel) or {}).get(
+                            "location"
+                        )
+                        or channel
+                    ).strip()
+                    or channel,
+                )
+                for channel in ("A", "B")
+            ),
         )
 
     def _build_story_planner(
@@ -985,6 +1178,7 @@ class AppState:
             self.llm,
             waveform_registry=self.safety.presets,
             effective_caps=dict(signature.caps),
+            channel_locations=dict(signature.locations),
             reading_speed_cpm=self.cfg["story"]["reading_speed_cpm"],
             cycle_gap_policy=CycleGapPolicy.from_dict(
                 self.cfg["timeline"]["cycle_gap"]
@@ -1171,6 +1365,443 @@ class AppState:
             cleanup(), name=f"story-import-cleanup-{source_id}"
         )
 
+    def _publish_preparation_now(self, progress):
+        aliases = {
+            "preparation_safety_failed": "chapter_plan_safety_rejected",
+            "preparation_request_failed": "preparation_model_invalid_response",
+            "preparation_failed": "preparation_model_invalid_response",
+        }
+        public_codes = {
+            "preparation_incomplete", "preparation_cache_changed", "preparation_conditions_changed",
+            "adjustments_storage_failed", "adjustments_too_large", "adjustments_invalid", "adjustments_identity_changed",
+            "preparation_storage_failed", "preparation_budget_exhausted", "preparation_retry_later",
+            "preparation_scene_too_large", "preparation_cancelled", "preparation_start_stale",
+            "chapter_plan_safety_rejected", "story_runtime_busy",
+        } | {"preparation_model_" + code for code in (
+            "invalid_response", "transient", "authentication", "request_too_large", "output_truncated", "refused")}
+        code = aliases.get(progress.error_code, progress.error_code)
+        if code is not None and code not in public_codes:
+            code = "preparation_model_invalid_response"
+        progress = replace(progress, error_code=code)
+        progress = replace(progress, start_revision=self.story_preparation_start_revision)
+        self.story_preparation_progress = progress
+        for operation, previous in tuple(self.story_preparation_operations.items()):
+            if previous.task_id == progress.task_id:
+                self.story_preparation_operations[operation] = progress
+
+    async def _inspect_story_preparation_inputs(self, record, inspection, *, planner=None, owned_io=None):
+        """Build immutable planning inputs without blocking the loop or its lock."""
+        if inspection.lookup.status != "ready" or inspection.lookup.story_map is None:
+            return inspection
+        def calculate():
+            selected = planner or self._build_story_planner(inspection.runtime_identity.signature)
+            fingerprint = intent_fingerprint(record.story, inspection.lookup.story_map, inspection.key, selected)
+            legacy = intent_fingerprint(record.story, inspection.lookup.story_map, inspection.key,
+                selected, legacy_waveforms=True)
+            for chapter in inspection.lookup.story_map.chapters:
+                self.story_preparation_store.migrate_legacy(fingerprint, legacy, record.story, chapter, selected)
+            return replace(inspection, preparation_planner=selected, preparation_fingerprint=fingerprint)
+        task = self._track_story_io(asyncio.to_thread(calculate), name="story-preparation-identity")
+        if owned_io is not None:
+            owned_io.add(task)
+        result, cancelled = await self._await_story_io_task(task)
+        if cancelled:
+            raise asyncio.CancelledError()
+        return result
+
+    async def _inspect_imported_preparation(self, record):
+        generation = self.story_source_generation
+        revision = self.story_preparation_start_revision
+        existing_book = self.story_prepared_book
+        try:
+            await self._restore_imported_preparation(record)
+        except (OSError, AdjustmentError, PreparationError) as error:
+            code = error.code if isinstance(error, (AdjustmentError, PreparationError)) else "preparation_storage_failed"
+            async with self.timeline_transition_lock:
+                if (self.active_story_source_id == record.source_id
+                        and self.story_source_generation == generation
+                        and self.story_preparation_start_revision == revision
+                        and self.story_prepared_book is existing_book
+                        and self.novel_session.to_state().status.value == "idle"
+                        and self.story_preparation is None and not self.story_shutting_down):
+                    self.story_prepared_book = None
+                    self._publish_preparation_now(replace(self.story_preparation_progress,
+                        status="failed", phase="idle", error_code=code))
+            raise
+
+    async def _restore_imported_preparation(self, record):
+        inspection = await self._inspect_story_analysis_offloop(record)
+        inspection = await self._inspect_story_preparation_inputs(record, inspection)
+        if inspection.preparation_planner is None:
+            return
+        async def checkpoint():
+            async with self.timeline_transition_lock:
+                if (self.active_story_source_id != record.source_id
+                        or not self._story_analysis_inspection_is_current(record, inspection)
+                        or self.story_preparation is not None or self.story_shutting_down):
+                    raise PreparationError("preparation_conditions_changed")
+        async def read(chapter):
+            await checkpoint()
+            task = self._track_story_io(asyncio.to_thread(self.story_preparation_store.inspect,
+                inspection.preparation_fingerprint, record.story, chapter,
+                inspection.preparation_planner), name="story-import-prefix-read")
+            result, cancelled = await self._await_story_io_task(task)
+            if cancelled:
+                raise asyncio.CancelledError()
+            await checkpoint()
+            return result
+        async def forbidden(*args):
+            raise PreparationError("preparation_incomplete")
+        preparer = WholeBookPreparer(story=record.story, story_map=inspection.lookup.story_map,
+            fingerprint=inspection.preparation_fingerprint, planner=inspection.preparation_planner,
+            store=self.story_preparation_store, seed_factory=self.story_seed_factory,
+            checkpoint=checkpoint, commit=forbidden, publish=forbidden, read=read,
+            progress=self.story_preparation_progress)
+        lookups = await preparer.inspect_prefixes()
+        await checkpoint()
+        if lookups and all(lookup.status == "complete" for lookup in lookups):
+            # This path verifies source bytes, resolves every chapter locally and
+            # restores CSV state; it never starts playback or invokes the model.
+            try:
+                await self._prepared_chapter_local(record.source_id, inspection.lookup.story_map.chapters[0].id)
+            except AdjustmentError as error:
+                # Local restoration publishes a ready book and its recoverable CSV
+                # error before execution validation rejects playback. Import can
+                # expose that repair state, but stale/other failures still propagate.
+                async with self.timeline_transition_lock:
+                    if not (self.active_story_source_id == record.source_id
+                            and self._story_analysis_inspection_is_current(record, inspection)
+                            and self.story_prepared_book is not None
+                            and self.story_preparation_progress.status == "ready"
+                            and self.story_preparation_progress.adjustments_error == error.code
+                            and self.novel_session.to_state().status.value == "idle"
+                            and self.story_preparation is None and not self.story_shutting_down):
+                        raise
+            return
+        saved_units = 0
+        for lookup in lookups:
+            saved_units += lookup.saved_units
+            if lookup.status != "complete":
+                break
+        async with self.timeline_transition_lock:
+            self._publish_preparation_now(replace(self.story_preparation_progress,
+                total_chapters=len(lookups), completed_chapters=0,
+                total_units=sum(len(c.scenes) for c in inspection.lookup.story_map.chapters),
+                saved_units=saved_units))
+
+    async def _settle_preparation_for_mutation(self, reason):
+        async with self.timeline_transition_lock:
+            cleanup = self._cancel_story_preparation_now(reason)
+        if cleanup is not None:
+            await asyncio.shield(cleanup)
+
+    def _start_story_preparation(self, record, inspection, operation_id):
+        if not self.timeline_transition_lock.locked():
+            raise RuntimeError("preparation reservation requires transition lock")
+        if self.active_story_source_id != record.source_id or not self._story_analysis_inspection_is_current(record, inspection):
+            raise PreparationError("preparation_conditions_changed")
+        previous = self.story_preparation_operations.get(operation_id)
+        if previous is not None:
+            return previous
+        story_map = inspection.lookup.story_map
+        if inspection.lookup.status != "ready" or story_map is None:
+            raise PreparationError("preparation_incomplete")
+        planner = inspection.preparation_planner
+        fingerprint = inspection.preparation_fingerprint
+        if planner is None or fingerprint is None:
+            raise PreparationError("preparation_conditions_changed")
+        current = self.story_preparation
+        if current is not None:
+            if (not current.cancelled and current.source_id == record.source_id
+                    and current.fingerprint == fingerprint and current.runtime_identity == inspection.runtime_identity):
+                self.story_preparation_operations[operation_id] = self.story_preparation_progress
+                return self.story_preparation_progress
+            raise _StoryConflict("story_runtime_busy", "preparation cleanup is still active")
+        if self._story_runtime_is_busy():
+            raise _StoryConflict("story_runtime_busy", "story runtime is active")
+        owner = self._acquire_story_runtime_owner("preparation")
+        self.story_preparation_start_revision += 1
+        context = _StoryPreparationContext(secrets.token_hex(16), operation_id, record.source_id,
+            self.story_source_generation, inspection.runtime_identity, owner, fingerprint,
+            story_map, planner, PreparationBudget(), self.story_preparation_start_revision)
+        self.story_preparation = context
+        self.story_prepared_book = None
+        progress = PreparationProgress(context.task_id, record.source_id, context.generation,
+            context.start_revision, "preparing", len(story_map.chapters), 0,
+            sum(len(c.scenes) for c in story_map.chapters), 0, None, None, None, "idle", 0, None)
+        self.story_preparation_operations[operation_id] = progress
+        self._publish_preparation_now(progress)
+        self.story_preparation_task = asyncio.create_task(self._run_story_preparation(context),
+            name="story-whole-book-preparation")
+        return progress
+
+    async def _ensure_story_adjustments_file(self, record, story_map, book, planner, owned_io=None):
+        def prepare_csv():
+            path = ensure_adjustments_file(self.story_preparation_store, record.story, story_map, book)
+            try:
+                candidate = (book if book.adjusted_units else restore_adjustments(
+                    self.story_preparation_store, record.story, story_map, book, planner))
+                return candidate, path, None
+            except (AdjustmentError, ChapterPlanSafetyError) as error:
+                # Keep the correction entry available, but never start with silently reverted values.
+                code = error.code if isinstance(error, AdjustmentError) else "chapter_plan_safety_rejected"
+                return book, path, code
+        task = self._track_story_io(asyncio.to_thread(prepare_csv), name="story-csv-restore")
+        if owned_io is not None:
+            owned_io.add(task)
+        result, cancelled = await self._await_story_io_task(task)
+        if cancelled:
+            raise asyncio.CancelledError()
+        return result
+
+    async def _run_story_preparation(self, context):
+        record = _story_record(self, context.source_id)
+        owned_io = set()
+
+        def assert_current_context():
+            if context.cancelled or self.story_shutting_down:
+                raise asyncio.CancelledError()
+            if (self.story_preparation is not context or self.story_runtime_owner is not context.runtime_owner
+                    or self.story_source_generation != context.generation
+                    or self.active_story_source_id != context.source_id
+                    or _story_record(self, context.source_id) is not record
+                    or not self._story_runtime_identity_matches(context.runtime_identity)):
+                raise PreparationError("preparation_conditions_changed")
+
+        async def checkpoint():
+            async with self.timeline_transition_lock:
+                assert_current_context()
+
+        async def io_call(method, chapter, *args):
+            async with self.timeline_transition_lock:
+                assert_current_context()
+                io = self._track_story_io(asyncio.to_thread(method, context.fingerprint,
+                    record.story, chapter, context.planner, *args), name="story-preparation-io")
+                owned_io.add(io)
+            result, cancelled = await self._await_story_io_task(io)
+            async with self.timeline_transition_lock:
+                if cancelled or context.cancelled:
+                    raise asyncio.CancelledError()
+                assert_current_context()
+            return result
+
+        async def read(chapter):
+            return await io_call(self.story_preparation_store.inspect, chapter)
+
+        async def commit(chapter, batches):
+            return await io_call(self.story_preparation_store.save, chapter, batches)
+
+        async def publish(progress):
+            async with self.timeline_transition_lock:
+                assert_current_context()
+                self._publish_preparation_now(progress)
+            await self.broadcast()
+
+        preparer = WholeBookPreparer(story=record.story, story_map=context.story_map,
+            fingerprint=context.fingerprint, planner=context.planner, store=self.story_preparation_store,
+            seed_factory=self.story_seed_factory, checkpoint=checkpoint, commit=commit, publish=publish,
+            read=read, progress=self.story_preparation_progress)
+        try:
+            candidate = await preparer.prepare(context.budget)
+            inspection = await self._inspect_story_analysis_offloop(record, owned_io=owned_io)
+            async with self.timeline_transition_lock:
+                assert_current_context()
+                source_io = self._track_story_io(asyncio.to_thread(_verify_story_source_file,
+                    record, self.story_source_max_bytes), name="story-preparation-source-read")
+                owned_io.add(source_io)
+            _, cancelled = await self._await_story_io_task(source_io)
+            if cancelled:
+                raise asyncio.CancelledError()
+            candidate = await preparer.load_local(candidate)
+            candidate, csv_path, csv_error = await self._ensure_story_adjustments_file(record, context.story_map, candidate, context.planner, owned_io)
+            inspection = await self._inspect_story_preparation_inputs(record, inspection,
+                planner=context.planner, owned_io=owned_io)
+            async with self.timeline_transition_lock:
+                assert_current_context()
+                if (not self._story_analysis_inspection_is_current(record, inspection)
+                        or inspection.preparation_fingerprint != context.fingerprint):
+                    raise PreparationError("preparation_cache_changed")
+                if context.budget.remaining() <= 0:
+                    raise PreparationError("preparation_budget_exhausted")
+                if any(not task.done() for task in self.story_source_io_tasks):
+                    raise PreparationError("preparation_storage_failed")
+                for plan in candidate.plans.values():
+                    context.planner.validate_plan(plan)
+                self.chapter_planner = context.planner
+                self.story_planner_signature = context.runtime_identity.signature
+                self.story_prepared_book = candidate
+                self.story_prepared_identity = inspection
+                self._publish_preparation_now(replace(preparer.progress, status="ready", phase="idle", error_code=None, adjustments_path=csv_path, adjustments_error=csv_error, adjusted_units=candidate.adjusted_units))
+        except asyncio.CancelledError:
+            async with self.timeline_transition_lock:
+                if self.story_preparation is context:
+                    self._publish_preparation_now(replace(self.story_preparation_progress,
+                        status="cancelled", phase="idle", error_code="preparation_cancelled"))
+        except Exception as error:
+            code = (error.code if isinstance(error, PreparationError) else
+                    "chapter_plan_safety_rejected" if isinstance(error, ChapterPlanSafetyError) else
+                    "preparation_storage_failed" if isinstance(error, PreparationStorageError) else
+                    "preparation_model_" + error.code if isinstance(error, StructuredResponseError) else
+                    "preparation_model_invalid_response")
+            async with self.timeline_transition_lock:
+                if self.story_preparation is context:
+                    self.story_prepared_book = None
+                    self._publish_preparation_now(replace(self.story_preparation_progress,
+                        status="failed", phase="idle", error_code=code))
+        finally:
+            if owned_io:
+                await asyncio.gather(*owned_io, return_exceptions=True)
+            async with self.timeline_transition_lock:
+                if self.story_preparation is context:
+                    self.story_preparation = None
+                    self.story_preparation_task = None
+                    self._release_story_runtime_owner(context.runtime_owner)
+            await self.broadcast()
+
+    def _cancel_story_preparation_now(self, reason):
+        context = getattr(self, "story_preparation", None)
+        if context is None:
+            return None
+        if not context.cancelled:
+            context.cancelled = True
+            self.story_preparation_start_revision += 1
+            self.story_prepared_book = None
+            self._publish_preparation_now(replace(self.story_preparation_progress,
+                status="cancelling", error_code="preparation_cancelled"))
+            self.story_preparation_task.cancel()
+        task = self.story_preparation_task
+        async def cleanup():
+            await asyncio.gather(task, return_exceptions=True)
+            async with self.timeline_transition_lock:
+                if self.story_preparation is context:
+                    self._publish_preparation_now(replace(self.story_preparation_progress,
+                        status="cancelled", phase="idle", error_code="preparation_cancelled"))
+                    self.story_preparation = None
+                    self.story_preparation_task = None
+                    self._release_story_runtime_owner(context.runtime_owner)
+        return self._track_story_cleanup(cleanup(), name="story-preparation-cleanup")
+
+    async def _prepared_chapter_local(self, source_id, chapter_id, *, expected_task_id=None,
+            expected_generation=None, expected_start_revision=None) -> ValidatedChapterPlan:
+        record = _story_record(self, source_id)
+        if record is None:
+            raise PreparationError("preparation_incomplete")
+        expected = (expected_task_id, expected_generation, expected_start_revision)
+        async with self.timeline_transition_lock:
+            if any(value is not None for value in expected):
+                progress = self.story_preparation_progress
+                if (any(value is None for value in expected) or expected !=
+                        (progress.task_id, self.story_source_generation, self.story_preparation_start_revision)
+                        or progress.status != "ready"):
+                    raise PreparationError("preparation_start_stale")
+            if self.story_preparation is not None or self.story_shutting_down:
+                raise _StoryConflict("story_runtime_busy", "preparation is still active")
+            if self.story_reader_identity_invalidated:
+                raise PreparationError("preparation_conditions_changed")
+            generation = self.story_source_generation
+            revision = self.story_preparation_start_revision
+            existing = self.story_prepared_book
+            preparation_context = self.story_preparation
+        published_candidate = None
+
+        def failure_is_current():
+            return (self.active_story_source_id == source_id
+                    and _story_record(self, source_id) is record
+                    and self.story_source_generation == generation
+                    and self.story_preparation_start_revision == revision
+                    and self.story_preparation is preparation_context
+                    and not self.story_shutting_down
+                    and (self.story_prepared_book is existing
+                         or self.story_prepared_book is published_candidate))
+
+        try:
+            inspection = await self._inspect_story_analysis_offloop(record)
+            if self.story_reader_identity_invalidated:
+                raise PreparationError("preparation_conditions_changed")
+            if inspection.lookup.status != "ready" or inspection.lookup.story_map is None:
+                raise PreparationError("preparation_cache_changed" if existing else "preparation_incomplete")
+            story_map = inspection.lookup.story_map
+            inspection = await self._inspect_story_preparation_inputs(record, inspection,
+                planner=self.chapter_planner if existing else None)
+            planner = inspection.preparation_planner
+            fingerprint = inspection.preparation_fingerprint
+
+            async def checkpoint():
+                async with self.timeline_transition_lock:
+                    if (self.active_story_source_id != source_id or self.story_source_generation != generation
+                            or self.story_preparation_start_revision != revision or self.story_shutting_down
+                            or self.story_preparation is not None
+                            or not self._story_analysis_inspection_is_current(record, inspection)):
+                        raise PreparationError("preparation_conditions_changed")
+
+            async def read(chapter):
+                await checkpoint()
+                async with self.timeline_transition_lock:
+                    task = self._track_story_io(asyncio.to_thread(self.story_preparation_store.inspect,
+                        fingerprint, record.story, chapter, planner), name="story-local-read")
+                result, cancelled = await self._await_story_io_task(task)
+                if cancelled:
+                    raise asyncio.CancelledError()
+                await checkpoint()
+                return result
+
+            async def forbidden(*args):
+                raise PreparationError("preparation_incomplete")
+
+            preparer = WholeBookPreparer(story=record.story, story_map=story_map, fingerprint=fingerprint,
+                planner=planner, store=self.story_preparation_store, seed_factory=self.story_seed_factory,
+                checkpoint=checkpoint, commit=forbidden, publish=forbidden, read=read,
+                progress=self.story_preparation_progress)
+            # Read the original bytes as well as every intent file before permitting output.
+            task = self._track_story_io(asyncio.to_thread(_verify_story_source_file,
+                record, self.story_source_max_bytes), name="story-local-source-read")
+            _, cancelled = await self._await_story_io_task(task)
+            if cancelled:
+                raise asyncio.CancelledError()
+            candidate = await preparer.load_local(existing)
+            candidate, csv_path, csv_error = await self._ensure_story_adjustments_file(record, story_map, candidate, planner)
+            final = await self._inspect_story_analysis_offloop(record)
+            final = await self._inspect_story_preparation_inputs(record, final, planner=planner)
+            await checkpoint()
+            async with self.timeline_transition_lock:
+                if final.preparation_fingerprint != fingerprint or not self._story_analysis_inspection_is_current(record, final):
+                    raise PreparationError("preparation_cache_changed")
+                if chapter_id not in candidate.plans:
+                    raise PreparationError("preparation_incomplete")
+                self.story_prepared_book = candidate
+                published_candidate = candidate
+                self.story_prepared_identity = final
+                self.chapter_planner = planner
+                self.story_planner_signature = inspection.runtime_identity.signature
+                self._publish_preparation_now(replace(self.story_preparation_progress,
+                    source_id=source_id, generation=generation, status="ready", phase="idle", error_code=None,
+                    adjustments_path=csv_path, adjustments_error=csv_error, adjusted_units=candidate.adjusted_units,
+                    total_chapters=len(story_map.chapters), completed_chapters=len(story_map.chapters),
+                    total_units=sum(len(c.scenes) for c in story_map.chapters),
+                    saved_units=sum(len(c.scenes) for c in story_map.chapters)))
+                _assert_story_execution_identity(self)
+                return candidate.plans[chapter_id]
+        except AdjustmentError:
+            raise
+        except ChapterPlanSafetyError:
+            async with self.timeline_transition_lock:
+                if failure_is_current():
+                    self._publish_preparation_now(replace(self.story_preparation_progress,
+                        status="failed", error_code="chapter_plan_safety_rejected"))
+            raise
+        except Exception as error:
+            code = (error.code if isinstance(error, PreparationError) else
+                    "preparation_storage_failed" if isinstance(error, (OSError, PreparationStorageError)) else
+                    "preparation_cache_changed")
+            async with self.timeline_transition_lock:
+                if failure_is_current():
+                    self.story_prepared_book = None
+                    self._publish_preparation_now(replace(self.story_preparation_progress,
+                        status="failed", error_code=code))
+            if isinstance(error, (OSError, PreparationStorageError)):
+                raise PreparationError(code) from error
+            raise
+
     def _reserve_story_planning(
         self,
         record: _StorySourceRecord,
@@ -1178,6 +1809,8 @@ class AppState:
         chapter_id: str,
         speed: object,
         runtime_identity: _StoryRuntimeIdentity,
+        *,
+        allow_final_novel_unit: bool = False,
     ) -> tuple[asyncio.Task, _StoryPlanningContext]:
         if self.story_planning_task is not None:
             raise _StoryConflict(
@@ -1187,7 +1820,17 @@ class AppState:
             raise _StoryConflict(
                 "story_runtime_busy", "story runtime configuration is changing"
             )
-        if self.timeline_session.to_state().status.value != "idle" or self.loop.autopilot:
+        active_timeline = self.timeline_session.to_state().status.value != "idle"
+        if (
+            self.loop.autopilot
+            or (
+                active_timeline
+                and (
+                    not allow_final_novel_unit
+                    or self.novel_session.final_unit_transition() is None
+                )
+            )
+        ):
             raise _StoryConflict(
                 "story_runtime_busy", "story runtime is already active"
             )
@@ -1195,9 +1838,16 @@ class AppState:
             raise _StoryConflict(
                 "story_state_changed", "the selected story source changed"
             )
-        runtime_signature = self._ensure_story_planner_current(
-            runtime_identity.signature
-        )
+        if allow_final_novel_unit:
+            runtime_signature = runtime_identity.signature
+            if self.story_planner_signature != runtime_signature:
+                raise _StoryConflict(
+                    "story_state_changed", "story runtime changed before transition"
+                )
+        else:
+            runtime_signature = self._ensure_story_planner_current(
+                runtime_identity.signature
+            )
         planner = self.chapter_planner
         runtime_owner = self._acquire_story_runtime_owner("planning")
         context = _StoryPlanningContext(
@@ -1331,19 +1981,31 @@ class AppState:
     # ---------- 中继事件 ----------
     async def on_relay_event(self, event: str, payload: dict) -> None:
         if event == "slots_patch":
-            # 取第一台设备的 props/slotState 同步给安全层
-            client = self.relay.clients.get(self.relay.first_client_id() or "")
-            if client:
-                await self.loop.update_device_state(
-                    client.get("props"), client.get("slotState")
-                )
+            # Replaying the cumulative cache here can turn an old waveform
+            # amplitude into a new strength report once that waveform ends.
+            # Only this event's delta for the selected device is authoritative.
+            client_id = self.relay.first_client_id()
+            if client_id is not None and payload.get("client_id") == client_id:
+                slot_id = self.relay.get_slot_id(client_id)
+                for slot in payload.get("slots") or []:
+                    if (isinstance(slot, dict) and slot_id is not None
+                            and slot.get("slotId") == slot_id):
+                        await self.loop.update_device_state(
+                            slot.get("props"), slot.get("slotState")
+                        )
         elif event == "client_attached" and not self.auto_opened:
             # 首次配对成功：AI 主动开场（挑逗 + 第一个轻微试探）
             self.auto_opened = True
             asyncio.create_task(self._auto_open_and_broadcast())
         if event == "client_disconnected":
             async with self.timeline_transition_lock:
-                planning = self._cancel_story_planning_now()
+                self.story_preparation_start_revision = getattr(self, "story_preparation_start_revision", 0) + 1
+                owner = self.story_runtime_owner
+                if owner is not None and owner.kind == "transition":
+                    self.story_transition_interrupted = True
+                    planning = ()
+                else:
+                    planning = self._cancel_story_planning_now()
             await self._settle_story_planning(planning)
             async with self.timeline_transition_lock:
                 await self.loop.on_client_disconnected()
@@ -1524,8 +2186,8 @@ class AppState:
         try:
             async with self.timeline_transition_lock:
                 self.story_shutting_down = True
+                preparation_cleanup = self._cancel_story_preparation_now("shutdown")
                 planning = self._cancel_story_planning_now()
-            await self._settle_story_planning(planning)
             async with self.timeline_transition_lock:
                 # Process shutdown is always abnormal lifecycle termination: live
                 # work and replay playback clear output but never create an archive.
@@ -1550,6 +2212,9 @@ class AppState:
                             "shutdown estop fallback failed: %s", exc
                         )
         finally:
+            await self._settle_story_planning(planning)
+            if preparation_cleanup is not None:
+                await asyncio.shield(preparation_cleanup)
             settle_replay_io = getattr(
                 self.timeline_session, "settle_store_io", None
             )
@@ -1595,7 +2260,13 @@ class AppState:
             )
             if callable(close_analysis_store):
                 close_analysis_store()
+            preparation_store = getattr(self, "story_preparation_store", None)
+            if preparation_store is not None:
+                preparation_store.close()
             self.story_source_store.close()
+            close_client = getattr(getattr(self.llm, "client", None), "aclose", None)
+            if callable(close_client):
+                await close_client()
 
         if primary_error is not None:
             raise primary_error
@@ -1605,6 +2276,10 @@ def make_app() -> FastAPI:
     cfg = load_config()
     state = AppState(cfg)
     app = FastAPI(title="AI Coyote Tamer")
+    preview_store = PreviewStore(state.story_import_directory.parent / "presentation_previews")
+    install_preview_routes(app, preview_store, lambda key: _story_record(state, key), state.story_source_max_bytes)
+    from .video.api import install_video_routes
+    install_video_routes(app, state, state.story_import_directory.parent / "video")
 
     @app.on_event("startup")
     async def startup() -> None:
@@ -1647,11 +2322,35 @@ def make_app() -> FastAPI:
     async def api_story_import(
         file: UploadFile = File(...), encoding: str = Form("auto")
     ) -> JSONResponse:
+        preview_info = None
         try:
-            source_bytes = await file.read(state.story_source_max_bytes + 1)
-            story = state.story_source_loader.load(
-                file.filename or "", source_bytes, encoding=encoding
-            )
+            if Path(file.filename or "").suffix.lower() == ".pptx":
+                if encoding != "auto":
+                    raise StorySourceError("PPTX does not accept text encoding overrides")
+                # UploadFile spools large uploads to disk. ZIP seeks read only the
+                # bounded directory and slide XML, never the media payloads.
+                task = state._track_story_io(asyncio.to_thread(load_pptx_story,
+                    file.filename, file.file, max_text_bytes=state.story_source_max_bytes),
+                    name="presentation-text-import")
+                story, cancelled = await state._await_story_io_task(task)
+                if cancelled:
+                    raise asyncio.CancelledError()
+                # Best-effort visual cache, independent of semantic preparation identity.
+                # A preview failure must never discard existing text analysis/CSV.
+                try:
+                    preview_task = state._track_story_io(asyncio.to_thread(preview_store.ingest, file.file, story),
+                        name="presentation-original-cache")
+                    preview_info, preview_cancelled = await state._await_story_io_task(preview_task)
+                    if preview_cancelled:
+                        raise asyncio.CancelledError()
+                except (PreviewError, OSError):
+                    state.logger.warning("presentation preview original unavailable; text import continues")
+                encoding = "utf-8"  # Stored/replayed source is the UTF-8 text snapshot.
+            else:
+                source_bytes = await file.read(state.story_source_max_bytes + 1)
+                story = state.story_source_loader.load(
+                    file.filename or "", source_bytes, encoding=encoding
+                )
         except (OSError, OverflowError, StorySourceError, TypeError, ValueError):
             return JSONResponse(
                 {"code": "story_import_invalid", "error": "story source is invalid"},
@@ -1670,6 +2369,7 @@ def make_app() -> FastAPI:
                 {"code": "story_import_failed", "error": "story import failed"},
                 status_code=500,
             )
+        await state._settle_preparation_for_mutation("source")
         async with state.timeline_transition_lock:
             if state._story_runtime_is_busy():
                 return _story_transition_error(
@@ -1747,6 +2447,7 @@ def make_app() -> FastAPI:
                     story=story,
                     encoding=encoding,
                     storage_path=stored.path,
+                    preview_file_sha256=preview_info["file_sha256"] if preview_info else None,
                 )
                 transaction.record = record
                 transaction.inspect_task = state._track_story_io(
@@ -1814,6 +2515,13 @@ def make_app() -> FastAPI:
                             state.story_sources[record.source_id] = record
                             state.active_story_source_id = record.source_id
                             state.story_source_generation = source_generation + 1
+                            state.story_prepared_book = None
+                            state.story_reader_identity_invalidated = False
+                            state.story_preparation_operations.clear()
+                            state.story_start_operations.clear()
+                            state.story_preparation_start_revision += 1
+                            state.story_preparation_progress = _missing_preparation(record.source_id,
+                                state.story_source_generation, state.story_preparation_start_revision)
                             runtime_identity = state._adopt_story_runtime_identity(
                                 state._story_runtime_signature(
                                     dlc_version=analysis_dlc_version
@@ -1865,6 +2573,7 @@ def make_app() -> FastAPI:
                 status_code=500,
             )
         try:
+            await state._inspect_imported_preparation(record)
             await state.broadcast()
         except Exception:
             state.logger.exception("unexpected story import broadcast failure")
@@ -1912,6 +2621,87 @@ def make_app() -> FastAPI:
             }
         )
 
+    @app.get("/api/story/{source_id}/preparation")
+    async def api_story_preparation_get(source_id: str):
+        if _story_record(state, source_id) is None:
+            return _story_not_found_response()
+        return JSONResponse(asdict(state.story_preparation_progress))
+
+    @app.post("/api/story/{source_id}/preparation")
+    async def api_story_preparation_start(source_id: str, body: dict):
+        record = _story_record(state, source_id)
+        if record is None:
+            return _story_not_found_response()
+        operation_id = body.get("operation_id")
+        if not isinstance(operation_id, str) or re.fullmatch(r"[!-~]{1,128}", operation_id) is None:
+            return JSONResponse({"code": "preparation_start_stale"}, status_code=400)
+        try:
+            inspection = await state._inspect_story_analysis_offloop(record)
+            inspection = await state._inspect_story_preparation_inputs(record, inspection)
+            async with state.timeline_transition_lock:
+                progress = state._start_story_preparation(record, inspection, operation_id)
+            return JSONResponse(asdict(progress), status_code=202)
+        except Exception as error:
+            return _story_transition_error(state, error)
+
+    @app.post("/api/story/{source_id}/adjustments/load")
+    async def api_story_adjustments_load(source_id: str, file: UploadFile = File(...)):
+        record = _story_record(state, source_id)
+        if record is None:
+            return _story_not_found_response()
+        try:
+            async with state.timeline_transition_lock:
+                if state._story_runtime_is_busy() or state.novel_session.plan is not None:
+                    raise _StoryConflict("story_runtime_busy", "finish reading before loading adjustments")
+                if state.active_story_source_id != source_id or state.story_preparation_progress.status != "ready":
+                    raise PreparationError("preparation_incomplete")
+                _assert_story_execution_identity(state, validate_plans=False)
+                book = state.story_prepared_book
+                revision = state.story_preparation_start_revision
+                generation = state.story_source_generation
+                planner = state.chapter_planner
+                story_map = state.story_prepared_identity.lookup.story_map
+            payload = await file.read(MAX_ADJUSTMENT_BYTES + 1)
+            # Parsing and constructing a candidate never mutates the live book.
+            task = state._track_story_io(asyncio.to_thread(apply_adjustments,
+                payload, record.story, story_map, book, planner), name="story-csv-validate")
+            candidate, cancelled = await state._await_story_io_task(task)
+            if cancelled:
+                raise asyncio.CancelledError()
+            async with state.timeline_transition_lock:
+                if (state._story_runtime_is_busy() or state.novel_session.plan is not None
+                        or state.story_prepared_book is not book
+                        or state.active_story_source_id != source_id
+                        or state.story_source_generation != generation
+                        or state.story_preparation_start_revision != revision
+                        or state.story_preparation_progress.status != "ready"):
+                    raise PreparationError("preparation_conditions_changed")
+                _assert_story_execution_identity(state, validate_plans=False)
+                for plan in candidate.plans.values():
+                    planner.validate_plan(plan)
+                # One bounded atomic local replacement followed by the in-memory swap,
+                # without an await where playback or a second load could interleave.
+                save_adjustments(state.story_preparation_store, record.story, story_map, candidate)
+                state.story_prepared_book = candidate
+                state.story_preparation_start_revision += 1
+                state._publish_preparation_now(replace(state.story_preparation_progress,
+                    adjusted_units=candidate.adjusted_units, adjustments_error=None))
+            await state.broadcast()
+            return JSONResponse({"loaded_units": sum(len(p.plot_events) for p in candidate.plans.values())})
+        except Exception as error:
+            return _story_transition_error(state, error)
+
+    @app.post("/api/story/{source_id}/preparation/cancel")
+    async def api_story_preparation_cancel(source_id: str, body: dict):
+        if _story_record(state, source_id) is None:
+            return _story_not_found_response()
+        async with state.timeline_transition_lock:
+            progress = state.story_preparation_progress
+            if progress.source_id != source_id or progress.task_id != body.get("task_id"):
+                return _story_transition_error(state, PreparationError("preparation_start_stale"))
+            state._cancel_story_preparation_now("user")
+            return JSONResponse(asdict(state.story_preparation_progress))
+
     @app.post("/api/story/{source_id}/chapters/{chapter_id}/play")
     async def api_story_play(
         source_id: str, chapter_id: str, body: dict
@@ -1919,125 +2709,45 @@ def make_app() -> FastAPI:
         record = _story_record(state, source_id)
         if record is None:
             return _story_not_found_response()
-        speed = body.get("speed", "standard")
-        planning_task: asyncio.Task | None = None
-        planning_cleanup_task: asyncio.Task | None = None
+        operation = body.get("start_operation_id")
+        if not isinstance(operation, str) or re.fullmatch(r"[!-~]{1,128}", operation) is None:
+            return _story_transition_error(state, PreparationError("preparation_start_stale"))
         try:
-            inspection = await state._inspect_story_analysis_offloop(record)
-            lookup = inspection.lookup
-            if lookup.status != "ready" or lookup.story_map is None:
-                return _analysis_error_response(state, record, lookup)
             async with state.timeline_transition_lock:
-                current_record = _story_record(state, source_id)
-                current_key = offline_analysis_key(
-                    record.story,
-                    inspection.runtime_identity.signature.dlc_version,
-                )
-                if (
-                    current_record is not record
-                    or state.active_story_source_id != record.source_id
-                    or not state._story_analysis_inspection_is_current(
-                        record, inspection
-                    )
-                    or current_key != inspection.key
-                ):
-                    raise _StoryConflict(
-                        "story_state_changed", "the selected story source changed"
-                    )
-                planning_task, planning_context = state._reserve_story_planning(
-                    record,
-                    lookup.story_map,
-                    chapter_id,
-                    speed,
-                    inspection.runtime_identity,
-                )
-            await state.broadcast()
-            try:
-                plan = await asyncio.shield(planning_task)
-            except asyncio.CancelledError:
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    planning_cleanup_task = (
-                        state._schedule_story_planning_cleanup(planning_task)
-                    )
-                    await asyncio.shield(planning_cleanup_task)
-                    raise
-                raise _StoryConflict(
-                    "story_planning_cancelled", "chapter planning was cancelled"
-                )
-            final_inspection = await state._inspect_story_analysis_offloop(
-                record
-            )
+                if operation in state.story_start_operations:
+                    return JSONResponse(state.story_start_operations[operation])
+                if state._story_runtime_is_busy():
+                    raise _StoryConflict("story_runtime_busy", "story runtime is active")
+            if body.get("speed", "standard") != "standard":
+                raise PreparationError("preparation_conditions_changed")
+            plan = await state._prepared_chapter_local(source_id, chapter_id,
+                expected_task_id=body.get("expected_task_id"), expected_generation=body.get("expected_generation"),
+                expected_start_revision=body.get("expected_start_revision"))
             async with state.timeline_transition_lock:
-                if (
-                    state.story_planning_task is not planning_task
-                    or state.story_planning_context is not planning_context
-                    or state.story_runtime_owner
-                    is not planning_context.runtime_owner
-                    or state.story_source_generation != planning_context.generation
-                    or state.active_story_source_id != planning_context.source_id
-                    or state.chapter_planner is not planning_context.planner
-                ):
-                    raise _StoryConflict(
-                        "story_state_changed", "story state changed during planning"
-                    )
-                current_record = _story_record(state, source_id)
-                current_lookup = final_inspection.lookup
-                current_key = offline_analysis_key(
-                    record.story,
-                    planning_context.runtime_identity.signature.dlc_version,
-                )
-                if (
-                    current_record is not record
-                    or state.active_story_source_id != record.source_id
-                    or not state._story_analysis_inspection_is_current(
-                        record, final_inspection
-                    )
-                    or final_inspection.runtime_identity
-                    != planning_context.runtime_identity
-                    or current_key != final_inspection.key
-                    or current_lookup.status != "ready"
-                    or current_lookup.story_map is None
-                    or current_lookup.story_map != planning_context.story_map
-                    or not state._story_runtime_identity_matches(
-                        planning_context.runtime_identity
-                    )
-                    or state.story_planner_signature
-                    != planning_context.runtime_signature
-                    or state.timeline_session.to_state().status.value != "idle"
-                    or state.novel_session.to_state().status.value != "idle"
-                ):
-                    raise _StoryConflict(
-                        "story_state_changed", "story state changed during planning"
-                    )
-                novel_state = await state.novel_session.start(
-                    plan,
-                    record.story,
-                    planning_context.story_map,
-                    source_encoding=record.encoding,
-                    dlc_version=planning_context.runtime_signature.dlc_version,
-                )
+                if operation in state.story_start_operations:
+                    return JSONResponse(state.story_start_operations[operation])
+                if state._story_runtime_is_busy():
+                    raise _StoryConflict("story_runtime_busy", "story runtime is active")
+                expected = (body.get("expected_task_id"), body.get("expected_generation"),
+                    body.get("expected_start_revision"))
+                progress = state.story_preparation_progress
+                if any(value is not None for value in expected):
+                    if (any(value is None for value in expected) or expected !=
+                            (progress.task_id, state.story_source_generation, state.story_preparation_start_revision)
+                            or progress.status != "ready"):
+                        raise PreparationError("preparation_start_stale")
+                book = state.story_prepared_book
+                if (progress.status != "ready" or _active_story_record(state) is not record
+                        or book is None or book.plans.get(chapter_id) is not plan):
+                    raise PreparationError("preparation_conditions_changed")
+                _assert_story_execution_identity(state)
+                lookup = state._cached_story_analysis(record)
+                novel_state = await state.novel_session.start(plan, record.story, lookup.story_map,
+                    source_encoding=record.encoding, dlc_version=state.story_planner_signature.dlc_version)
                 payload = _novel_session_payload(novel_state)
-                state._release_story_planning(planning_task)
-        except Exception as exc:  # The helper maps internal details to stable codes.
-            planning_cleanup_task = state._schedule_story_planning_cleanup(
-                planning_task
-            )
-            await asyncio.shield(planning_cleanup_task)
-            await state.broadcast()
-            return _story_transition_error(state, exc)
-        finally:
-            current = asyncio.current_task()
-            if (
-                planning_task is not None
-                and planning_cleanup_task is None
-                and state.story_planning_task is planning_task
-            ):
-                planning_cleanup_task = state._schedule_story_planning_cleanup(
-                    planning_task
-                )
-                if current is None or not current.cancelling():
-                    await asyncio.shield(planning_cleanup_task)
+                state.story_start_operations[operation] = deepcopy(payload)
+        except Exception as error:
+            return _story_transition_error(state, error)
         await state.broadcast()
         return JSONResponse(payload)
 
@@ -2053,11 +2763,13 @@ def make_app() -> FastAPI:
         lookup = state._story_lookup_for_inspection(record, inspection)
         if lookup.status != "ready" or lookup.story_map is None:
             return _analysis_error_response(state, record, lookup)
+        novel_state = state.novel_session.to_state()
         return JSONResponse(
             {
                 "source": _story_source_payload(record),
                 "analysis": _story_analysis_payload(state, record, "ready"),
-                "session": _novel_session_payload(state.novel_session.to_state()),
+                "session": _novel_session_payload(novel_state),
+                "displayed_unit_ranges": _displayed_unit_ranges_payload(novel_state),
             }
         )
 
@@ -2104,10 +2816,140 @@ def make_app() -> FastAPI:
         await state.broadcast()
         return JSONResponse(payload)
 
+    @app.post("/api/story/sessions/{session_id}/output-multiplier")
+    async def api_story_output_multiplier(session_id: str, body: dict) -> JSONResponse:
+        try:
+            if state.timeline_session.to_state().session_id != session_id:
+                raise NovelSessionError("小说阅读会话已改变")
+            _assert_story_execution_identity(state, validate_plans=False)
+            await state.timeline_session.set_output_multiplier(
+                body.get("channel"), body.get("output_percent"), session_id=session_id,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except (PreparationError, NovelSessionError) as exc:
+            return _story_transition_error(state, exc)
+        except RuntimeError:
+            await state.broadcast()
+            return JSONResponse({"code": "story_output_failed", "error": "小说会话已改变或强度更新未确认"}, status_code=409)
+        await state.broadcast()
+        return JSONResponse(_novel_session_payload(state.novel_session.to_state()))
+
+    @app.post("/api/story/next")
+    async def api_story_next() -> JSONResponse:
+        if getattr(state, "story_next_in_flight", False):
+            return _story_transition_error(
+                state,
+                _StoryConflict(
+                    "story_next_stale", "a previous reader next request is active"
+                ),
+            )
+        state.story_next_in_flight = True
+        owner = None
+        try:
+            record = _active_story_record(state)
+            current = state.novel_session.to_state()
+            if record is None or current.chapter_id is None:
+                raise PreparationError("preparation_incomplete")
+            await state._prepared_chapter_local(record.source_id, current.chapter_id)
+            async with state.timeline_transition_lock:
+                _assert_story_execution_identity(state)
+                transition = state.novel_session.final_unit_transition()
+                if transition is None:
+                    payload = _novel_session_payload(await state.novel_session.next())
+                elif transition.next_chapter_id is None:
+                    raise NovelSessionAtBookEndError("the novel session is at the final chapter")
+                else:
+                    owner = state._acquire_story_runtime_owner("transition")
+                    state.story_transition_interrupted = False
+            if owner is not None:
+                plan = await state._prepared_chapter_local(record.source_id, transition.next_chapter_id)
+                async def complete_transition():
+                    prepared = None
+                    persisted = False
+                    try:
+                        async with state.timeline_transition_lock:
+                            _assert_story_execution_identity(state)
+                            if state.novel_session.final_unit_transition() != transition:
+                                raise PreparationError("preparation_conditions_changed")
+                            output_percent = state.novel_session.to_state().output_percent
+                            prepared = await state.novel_session.prepare_finish()
+                        await state.novel_session.persist_finish(prepared)
+                        persisted = True
+                        async with state.timeline_transition_lock:
+                            await state.novel_session.finalize_finish(prepared)
+                            if state.story_transition_interrupted:
+                                raise PreparationError("preparation_conditions_changed")
+                            _assert_story_execution_identity(state)
+                            return _novel_session_payload(await state.novel_session.start(plan, record.story,
+                                transition.story_map, source_encoding=record.encoding,
+                                dlc_version=state.story_planner_signature.dlc_version,
+                                output_percent=output_percent))
+                    except BaseException as error:
+                        if persisted:
+                            await state.novel_session.session_controller.fail_finish(prepared)
+                            raise _StoryConflict("story_transition_interrupted",
+                                "current chapter saved; next chapter not started") from error
+                        raise
+                    finally:
+                        async with state.timeline_transition_lock:
+                            state._release_story_runtime_owner(owner)
+                payload = await state.loop._await_timeline_lifecycle(complete_transition)
+        except asyncio.CancelledError:
+            await asyncio.shield(state.broadcast())
+            raise
+        except Exception as error:
+            await state.broadcast()
+            return _story_transition_error(state, error)
+        finally:
+            async with state.timeline_transition_lock:
+                state._release_story_runtime_owner(owner)
+                state.story_next_in_flight = False
+        await state.broadcast()
+        return JSONResponse(payload)
+
+    @app.post("/api/story/previous")
+    async def api_story_previous() -> JSONResponse:
+        if getattr(state, "story_next_in_flight", False):
+            return _story_transition_error(state, _StoryConflict("story_next_stale", "reader transition active"))
+        state.story_next_in_flight = True
+        try:
+            async with state.timeline_transition_lock:
+                record = _active_story_record(state)
+                current = state.novel_session.to_state()
+                if record is None or not record.story.presentation_page_ends or current.chapter_id is None:
+                    raise _StoryConflict("story_previous_unavailable", "previous is available for presentations only")
+                expected = (state.timeline_session.to_state().session_id, state.story_source_generation,
+                    state.story_preparation_start_revision, current.chapter_id, current.cursor, current.status)
+            await state._prepared_chapter_local(record.source_id, current.chapter_id)
+            async with state.timeline_transition_lock:
+                live = state.novel_session.to_state()
+                if (_active_story_record(state) is not record or expected != (
+                        state.timeline_session.to_state().session_id, state.story_source_generation,
+                        state.story_preparation_start_revision, live.chapter_id, live.cursor, live.status)):
+                    raise _StoryConflict("story_next_stale", "reader session changed during previous request")
+                _assert_story_execution_identity(state)
+                if state.novel_session.to_state().cursor == 0:
+                    raise _StoryConflict("story_at_first_page", "already at the first page")
+                payload = _novel_session_payload(await state.novel_session.previous())
+            await state.broadcast()
+            return JSONResponse(payload)
+        except Exception as error:
+            await state.broadcast()
+            return _story_transition_error(state, error)
+        finally:
+            state.story_next_in_flight = False
+
     @app.post("/api/story/resume")
     async def api_story_resume(body: dict) -> JSONResponse:
         try:
+            record = _active_story_record(state)
+            chapter_id = state.novel_session.to_state().chapter_id
+            if record is None or chapter_id is None:
+                raise PreparationError("preparation_incomplete")
+            await state._prepared_chapter_local(record.source_id, chapter_id)
             async with state.timeline_transition_lock:
+                _assert_story_execution_identity(state)
                 novel_state = await state.novel_session.resume(body.get("from", "current"))
                 payload = _novel_session_payload(novel_state)
         except Exception as exc:
@@ -2124,6 +2966,10 @@ def make_app() -> FastAPI:
                 await state.novel_session.persist_finish(prepared)
                 async with state.timeline_transition_lock:
                     summary = await state.novel_session.finalize_finish(prepared)
+                    state.story_reader_identity_invalidated = False
+                    state.story_start_operations.clear()
+                    state.story_preparation_start_revision += 1
+                    state._publish_preparation_now(state.story_preparation_progress)
                     return {
                         "replay": _replay_summary_payload(summary),
                         "session": _novel_session_payload(
@@ -2352,6 +3198,9 @@ def make_app() -> FastAPI:
         # Physical e-stop happens before waiting for API transition bookkeeping.
         result = await state.loop.estop()
         async with state.timeline_transition_lock:
+            state._cancel_story_preparation_now("estop")
+            state.story_preparation_start_revision = getattr(state, "story_preparation_start_revision", 0) + 1
+            state.story_prepared_book = None
             await state.set_sensors(False)
         await state.broadcast()
         return JSONResponse(result)
@@ -2384,11 +3233,47 @@ def make_app() -> FastAPI:
 
     @app.post("/api/device/channels")
     async def api_device_channels(body: dict) -> JSONResponse:
+        async with state.timeline_transition_lock:
+            preparation_cleanup = state._cancel_story_preparation_now("configuration")
+        if preparation_cleanup is not None:
+            await asyncio.shield(preparation_cleanup)
         """通道配件设置：{A:{name,location}, B:{...}}，保存到 device_channels.yaml。"""
+        planning: tuple[asyncio.Task, ...] = ()
+        owner: _StoryRuntimeOwner | None = None
         try:
-            save_device_channels(cfg, body)
+            async with state.timeline_transition_lock:
+                if (
+                    state.timeline_session.to_state().status.value != "idle"
+                    or state.loop.autopilot
+                ):
+                    raise _StoryConflict(
+                        "story_runtime_busy", "story runtime is already active"
+                    )
+                if (
+                    state.story_runtime_owner is not None
+                    and state.story_runtime_owner.kind != "planning"
+                ):
+                    raise _StoryConflict(
+                        "story_runtime_busy", "story runtime is already reserved"
+                    )
+                if state.story_planning_task is not None:
+                    planning = state._cancel_story_planning_now()
+                owner = state._acquire_story_runtime_owner("channels")
+            await state._settle_story_planning(planning)
+            async with state.timeline_transition_lock:
+                if state.story_runtime_owner is not owner:
+                    raise _StoryConflict(
+                        "story_runtime_busy", "story runtime reservation changed"
+                    )
+                save_device_channels(cfg, body)
+                state._invalidate_story_runtime_identity()
+        except _StoryConflict as exc:
+            return _story_transition_error(state, exc)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        finally:
+            release_task = state._schedule_story_owner_release(owner)
+            await asyncio.shield(release_task)
         await state.broadcast()
         return JSONResponse({"ok": True, "device_channels": cfg["device_channels"]})
 
@@ -2402,6 +3287,25 @@ def make_app() -> FastAPI:
         try:
             async with state.timeline_transition_lock:
                 result = await state.loop.set_channel_enabled(ch, enabled)
+                state.story_preparation_start_revision = getattr(state, "story_preparation_start_revision", 0) + 1
+                owner = state.story_runtime_owner
+                if owner is not None and owner.kind == "transition":
+                    state.story_transition_interrupted = True
+                if getattr(state, "novel_session", None) is not None and state.novel_session.plan is not None:
+                    if state.timeline_session.archive_persistence_pending:
+                        await state.loop.clear_output()
+                    else:
+                        await state.novel_session.pause()
+                book = getattr(state, "story_prepared_book", None)
+                if book is not None:
+                    try:
+                        for plan in book.plans.values():
+                            state.chapter_planner.validate_plan(plan)
+                    except ChapterPlanSafetyError:
+                        state._publish_preparation_now(replace(state.story_preparation_progress,
+                            status="failed", error_code="chapter_plan_safety_rejected"))
+                    else:
+                        state._publish_preparation_now(replace(state.story_preparation_progress, status="ready", error_code=None))
                 save_device_channels(cfg, {ch: {"enabled": enabled}})
         except DeviceOutputError as exc:
             return JSONResponse(
@@ -2486,27 +3390,28 @@ def make_app() -> FastAPI:
         except (TypeError, ValueError):
             return JSONResponse({"error": "value 必须是整数"}, status_code=400)
         planning: tuple[asyncio.Task, ...] = ()
-        owner: _StoryRuntimeOwner | None = None
+        owner = None
         try:
             async with state.timeline_transition_lock:
-                if (
-                    state.story_runtime_owner is not None
-                    and state.story_runtime_owner.kind != "planning"
-                ):
-                    raise _StoryConflict(
-                        "story_runtime_busy", "story runtime is already reserved"
-                    )
-                if state.story_planning_task is not None:
-                    planning = state._cancel_story_planning_now()
-                owner = state._acquire_story_runtime_owner("cap")
-            await state._settle_story_planning(planning)
-            async with state.timeline_transition_lock:
-                if state.story_runtime_owner is not owner:
-                    raise _StoryConflict(
-                        "story_runtime_busy", "story runtime reservation changed"
-                    )
-                state._invalidate_story_runtime_identity()
+                current_owner = state.story_runtime_owner
+                if current_owner is not None and current_owner.kind not in ("planning", "preparation", "transition"):
+                    raise _StoryConflict("story_runtime_busy", "story runtime is reserved")
+                if current_owner is None:
+                    owner = state._acquire_story_runtime_owner("cap")
                 result = await state.loop.set_runtime_cap(ch, value)
+                if current_owner is not None and current_owner.kind == "transition":
+                    state.story_transition_interrupted = True
+                if getattr(state, "novel_session", None) is not None and state.novel_session.plan is not None:
+                    if state.timeline_session.archive_persistence_pending:
+                        await state.loop.clear_output()
+                    else:
+                        await state.novel_session.pause()
+                cleanup = state._cancel_story_preparation_now("cap")
+                state._invalidate_story_runtime_identity()
+                planning = state._cancel_story_planning_now()
+            if cleanup is not None:
+                await asyncio.shield(cleanup)
+            await state._settle_story_planning(planning)
         except _StoryConflict as exc:
             return _story_transition_error(state, exc)
         except DeviceOutputError as exc:
@@ -2543,6 +3448,7 @@ def make_app() -> FastAPI:
             async def profile_transition() -> dict[str, object] | JSONResponse:
                 nonlocal owner
                 prepared = None
+                await state._settle_preparation_for_mutation("profile")
                 async with state.timeline_transition_lock:
                     active_session = state.timeline_session.to_state()
                     if (
@@ -2865,6 +3771,10 @@ def make_app() -> FastAPI:
 
     @app.post("/api/settings/llm")
     async def api_settings_llm_save(body: dict) -> JSONResponse:
+        async with state.timeline_transition_lock:
+            preparation_cleanup = state._cancel_story_preparation_now("configuration")
+        if preparation_cleanup is not None:
+            await asyncio.shield(preparation_cleanup)
         """保存 AI 配置并热加载：{api_key, base_url, model}；config.yaml 不存在时自动从示例生成。"""
         api_key = str(body.get("api_key") or "").strip()
         base_url = str(body.get("base_url") or "").strip()

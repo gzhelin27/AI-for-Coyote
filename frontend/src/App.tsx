@@ -8,6 +8,7 @@ import BottomBar from "./components/BottomBar";
 import ChatPanel from "./components/ChatPanel";
 import ReplayPanel from "./components/ReplayPanel";
 import NovelReader from "./components/NovelReader";
+import VideoPlayer from "./components/VideoPlayer";
 import { PairView, SettingsView } from "./components/views";
 import { api, mapFullState } from "./api";
 import type { BackendFullState } from "./types";
@@ -31,6 +32,14 @@ export default function App() {
   const sidebarW = useLayout((s) => s.sidebarW);
   const controlW = useLayout((s) => s.controlW);
   const updateLayout = useLayout((s) => s.updateLayout);
+  const readingStatus = useApp((s) => s.state?.story.session.status);
+  const readingSource = useApp((s) => s.state?.story.selected_source?.source_id);
+  const readingActive = readingStatus === "running" || readingStatus === "paused" || readingStatus === "finishing";
+  const [readerCollapsed, setReaderCollapsed] = useState(false);
+  useEffect(() => {
+    setReaderCollapsed(readingActive);
+  }, [readingActive, readingSource]);
+  const collapseReader = view === "novel" && readerCollapsed;
   // 全局缩放：按窗口宽度缩放整页布局（0.8 ~ 1.3 倍）
   const [zoom, setZoom] = useState(1);
   const [compact, setCompact] = useState(false);
@@ -186,12 +195,14 @@ export default function App() {
     <div className="flex h-full flex-col" style={{ zoom }}>
       <TopBar view={view} onView={setView} />
       <div
-        className={`grid min-h-0 flex-1 ${compact ? "grid-cols-1 overflow-y-auto" : ""}`}
-        style={{ gridTemplateColumns: compact ? "minmax(0, 1fr)" : `${sidebarW}px 1fr ${controlW}px` }}
+        className={`grid min-h-0 flex-1 pb-14 ${compact ? "grid-cols-1 overflow-y-auto" : ""}`}
+        style={{ gridTemplateColumns: compact ? "minmax(0, 1fr)" : `${sidebarW}px minmax(0, 1fr) ${collapseReader ? 48 : controlW}px` }}
       >
         <Sidebar view={view} onView={setView} />
         <ChatPanel />
-        <main className="min-h-0 overflow-y-auto border-l border-line px-4 pb-14 pt-3">
+        <main className={`min-h-0 overflow-y-auto border-l border-line pt-3 ${collapseReader ? "px-1" : "px-4"}`}>
+          {view === "novel" && <button type="button" aria-expanded={!collapseReader} aria-controls="reader-settings" onClick={() => setReaderCollapsed((value) => !value)} className="mb-3 rounded-md border border-line px-2 py-2 text-[12px] text-muted hover:text-text" title={collapseReader ? "展开阅读设置" : "收起阅读设置"}>{collapseReader ? "展开" : "收起阅读设置"}</button>}
+          <div id="reader-settings" className={collapseReader ? "hidden" : "h-full min-h-0"}>
           {view === "control" && (
             <div className="flex h-full min-h-0 flex-col gap-2">
               <div className="min-h-0 flex-none">
@@ -203,9 +214,11 @@ export default function App() {
             </div>
           )}
           {view === "novel" && <NovelReader />}
+          {view === "video" && <VideoPlayer />}
           {view === "history" && <ReplayPanel historyOnly />}
           {view === "pair" && <PairView />}
           {view === "settings" && <SettingsView />}
+          </div>
         </main>
       </div>
       <BottomBar />

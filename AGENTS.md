@@ -58,6 +58,7 @@ Randomness must be resolved into a deterministic timeline before exact replay. D
 - Pause duration is `raw cycle duration × sampled multiplier`. During the pause no waveform frame is sent, but the current strength is retained.
 - Pattern and strength are selected once per plot event. Only the pause multiplier is resampled after each completed cycle.
 - Normal plot changes wait for the current cycle boundary. If the channel is already in its gap, the gap ends and the new event starts immediately. Stop, pause, disconnect, and emergency stop remain immediate.
+- Explicit reader "next paragraph" transitions interrupt active cycles or gaps immediately: clear the old queue before applying each new `set` waveform and strength through the safety layer. `keep` retains that channel and `stop` clears it immediately.
 - MVP1 uses one project-wide cycle-gap policy with no UI or DLC override. Manual waveform test/continuous controls retain their existing behavior.
 
 ## Session and replay decisions

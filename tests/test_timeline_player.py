@@ -1,11 +1,64 @@
 import asyncio
+from dataclasses import replace
 import unittest
 
+from backend.timeline.models import CycleRecord, CycleStrengthChange
 from backend.timeline.player import ReplayPlaybackError
 from tests.timeline_fakes import ReplayHarness
 
 
 class RecordedCyclePlayerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multipliers_round_trip_and_replay_at_original_offsets(self):
+        cycle = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=0)
+        cycle = replace(cycle, strength_changes=(CycleStrengthChange(50, 22, 22), CycleStrengthChange(150, 19, 19)))
+        cycle = CycleRecord.from_dict(cycle.to_dict())
+        other = ReplayHarness._cycle(channel="B", cycle_index=1, offset_ms=100, gap_tenths=0)
+        harness = ReplayHarness([cycle, other])
+        self.addAsyncCleanup(harness.close)
+
+        await harness.player.start()
+        await harness.player.wait()
+
+        self.assertEqual([(call[0]["channel"], call[0]["value"]) for call in harness.executor.execute_calls
+                          if call[0]["op"] == "hold_strength"],
+                         [("A", 20), ("A", 22), ("B", 20), ("A", 19)])
+        self.assertEqual(harness.sleeper.sleep_calls, [50, 50, 50, 150])
+        self.assertFalse(harness.player.adjusted)
+
+    async def test_pause_in_gap_preserves_pending_strength_change_on_resume(self):
+        cycle = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=10)
+        cycle = replace(cycle, strength_changes=(CycleStrengthChange(300, 22, 22),))
+        harness = ReplayHarness([cycle], controlled=True)
+        self.addAsyncCleanup(harness.close)
+        await harness.player.start()
+        await asyncio.sleep(0)
+        self.assertEqual(harness.sleeper.next_remaining_ms, 300)
+        harness.sleeper.advance(230)
+        self.assertEqual(await harness.player.pause(), 1)
+        await harness.player.resume()
+        for _ in range(12):
+            await asyncio.sleep(0)
+            remaining = harness.sleeper.next_remaining_ms
+            if remaining is not None:
+                harness.sleeper.advance(remaining)
+        await harness.player.wait()
+        self.assertEqual([call[0]["value"] for call in harness.executor.execute_calls
+                          if call[0]["op"] == "hold_strength"], [20, 22])
+        self.assertEqual(len(harness.executor.requested_cycle_actions), 1)
+        self.assertFalse(harness.player.adjusted)
+
+    async def test_replay_applies_change_confirmed_after_nominal_cycle_end(self):
+        cycle = ReplayHarness._cycle(channel="A", cycle_index=1, offset_ms=0, gap_tenths=0)
+        cycle = replace(cycle, strength_changes=(CycleStrengthChange(250, 22, 22),))
+        harness = ReplayHarness([cycle])
+        self.addAsyncCleanup(harness.close)
+        await harness.player.start()
+        await harness.player.wait()
+        self.assertEqual([call[0]["value"] for call in harness.executor.execute_calls
+                          if call[0]["op"] == "hold_strength"], [20, 22])
+        self.assertEqual(harness.sleeper.sleep_calls, [250])
+        self.assertFalse(harness.player.adjusted)
+
     async def test_same_name_and_frame_count_with_changed_frames_marks_adjusted(self):
         cycle = ReplayHarness._cycle(
             channel="A", cycle_index=1, offset_ms=0, gap_tenths=0

@@ -119,8 +119,8 @@ DEFAULTS = {
     # A/B 通道接的配件（台词描写位置与设备一致用；UI 可改，存 config/device_channels.yaml）
     # baseline = 该配件的强度基准（敏感配件低：贴片15、肛塞5）
     "device_channels": {
-        "A": {"name": "贴片", "location": "小穴", "baseline": 15},
-        "B": {"name": "肛塞", "location": "后穴", "baseline": 5},
+        "A": {"name": "贴片", "location": "左乳", "baseline": 15},
+        "B": {"name": "贴片", "location": "右乳", "baseline": 5},
     },
 }
 
@@ -295,7 +295,7 @@ DEVICE_CHANNELS_FILE = CONFIG_DIR / "device_channels.yaml"
 
 
 def _load_device_channels() -> dict:
-    """读取通道配件配置；文件不存在/缺项时用默认值（A=贴片·大腿根内侧，B=肛塞·后穴）。"""
+    """读取通道配件配置；文件不存在/缺项时用默认值（A=贴片·左乳，B=贴片·右乳）。"""
     base = copy.deepcopy(DEFAULTS["device_channels"])
     raw = {}
     if DEVICE_CHANNELS_FILE.exists():

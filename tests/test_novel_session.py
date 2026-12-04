@@ -148,18 +148,61 @@ class NovelSessionControllerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
         raise AssertionError(f"novel session did not advance to scene {scene_id}")
 
-    async def test_validated_plan_autoplays_through_the_injected_session_owner(self):
+    async def test_validated_plan_starts_only_the_first_manual_unit_through_the_injected_session_owner(self):
         harness, novel, story, story_map, plan = self.make_controller()
         self.addAsyncCleanup(harness.close)
 
         state = await novel.start(plan, story, story_map)
-        await self.wait_for_scene(novel, plan.plot_events[0].scene_id)
 
         self.assertEqual(state.status, NovelSessionStatus.RUNNING)
         self.assertEqual(harness.to_state().mode, "novel")
+        self.assertEqual(state.current_unit_index, 0)
+        self.assertEqual(state.displayed_unit_count, 1)
+        self.assertEqual(state.total_unit_count, len(story_map.chapters[0].scenes))
+        self.assertTrue(state.has_next)
+        self.assertEqual(state.reader_start_offset, 0)
+        self.assertEqual(state.reader_end_offset, 5)
+        self.assertEqual(harness.to_state().current_event_id, plan.plot_events[0].event_id)
+        self.assertIsNone(harness.controller._planned_task)
         self.assertIsNone(harness.player)
         self.assertEqual(harness.resolver.calls, [])
         self.assertIs(novel.session_controller, harness.controller)
+
+    async def test_next_advances_exactly_one_manual_unit_without_ending_the_final_unit(self):
+        harness, novel, story, story_map, plan = self.make_controller()
+        self.addAsyncCleanup(harness.close)
+        await novel.start(plan, story, story_map)
+
+        advanced = await novel.next()
+
+        self.assertEqual(advanced.status, NovelSessionStatus.RUNNING)
+        self.assertEqual(advanced.current_unit_index, 1)
+        self.assertEqual(advanced.displayed_unit_count, 2)
+        self.assertEqual(advanced.total_unit_count, 2)
+        self.assertFalse(advanced.has_next)
+        self.assertEqual(advanced.current_scene_id, plan.plot_events[1].scene_id)
+        self.assertEqual(advanced.reader_start_offset, 5)
+        self.assertEqual(advanced.reader_end_offset, 10)
+        self.assertEqual(harness.to_state().status, SessionStatus.RUNNING)
+        self.assertIsNone(harness.controller._planned_task)
+
+    async def test_pause_and_resume_preserve_the_authoritative_manual_unit(self):
+        harness, novel, story, story_map, plan = self.make_controller()
+        self.addAsyncCleanup(harness.close)
+        await novel.start(plan, story, story_map)
+        await novel.next()
+
+        paused = await novel.pause()
+        resumed = await novel.resume(from_="current")
+
+        self.assertEqual(paused.current_unit_index, 1)
+        self.assertEqual(paused.displayed_unit_count, 2)
+        self.assertFalse(paused.has_next)
+        self.assertEqual(resumed.current_unit_index, 1)
+        self.assertEqual(resumed.displayed_unit_count, 2)
+        self.assertFalse(resumed.has_next)
+        self.assertEqual(resumed.current_scene_id, plan.plot_events[1].scene_id)
+        self.assertIsNone(harness.controller._planned_task)
 
     async def test_invalid_plan_fails_before_any_output_or_archive(self):
         harness, novel, story, story_map, plan = self.make_controller()
@@ -179,9 +222,7 @@ class NovelSessionControllerTests(unittest.IsolatedAsyncioTestCase):
         harness, novel, story, story_map, plan = self.make_controller()
         self.addAsyncCleanup(harness.close)
         await novel.start(plan, story, story_map)
-        await self.advance_to_scene(
-            harness, novel, plan.plot_events[1].scene_id
-        )
+        await novel.next()
         before = novel.to_state()
 
         paused = await novel.pause()
@@ -192,22 +233,17 @@ class NovelSessionControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(harness.clear_calls[-1:], [None])
         self.assertEqual(harness.store.list(), [])
 
-    async def test_chapter_duration_stops_the_last_scene_without_early_archive(self):
+    async def test_clock_never_advances_or_ends_a_manual_chapter(self):
         harness, novel, story, story_map, plan = self.make_controller()
         self.addAsyncCleanup(harness.close)
         await novel.start(plan, story, story_map)
 
-        for _ in range(200):
-            if harness.to_state().status is SessionStatus.PAUSED:
-                break
-            remaining = harness.clock.next_remaining_ms
-            if remaining is not None:
-                harness.clock.advance(remaining)
-            await asyncio.sleep(0)
+        harness.clock.advance(10_000)
+        await asyncio.sleep(0)
 
-        self.assertEqual(harness.to_state().status, SessionStatus.PAUSED)
-        self.assertEqual(novel.to_state().status, NovelSessionStatus.PAUSED)
-        self.assertEqual(harness.clear_calls[-1:], [None])
+        self.assertEqual(harness.to_state().status, SessionStatus.RUNNING)
+        self.assertEqual(novel.to_state().current_unit_index, 0)
+        self.assertTrue(novel.to_state().has_next)
         self.assertEqual(harness.store.list(), [])
 
     async def test_all_resume_positions_clear_then_reposition_authoritatively(self):
@@ -220,9 +256,7 @@ class NovelSessionControllerTests(unittest.IsolatedAsyncioTestCase):
                 harness, novel, story, story_map, plan = self.make_controller()
                 self.addAsyncCleanup(harness.close)
                 await novel.start(plan, story, story_map)
-                await self.advance_to_scene(
-                    harness, novel, plan.plot_events[1].scene_id
-                )
+                await novel.next()
                 await novel.pause()
                 clear_count = len(harness.clear_calls)
 
@@ -259,7 +293,7 @@ class NovelSessionControllerTests(unittest.IsolatedAsyncioTestCase):
             timeline_request=request,
         )
         await novel.start(keep_plan, story, story_map)
-        await self.advance_to_scene(harness, novel, keep_event.scene_id)
+        await novel.next()
         await novel.pause()
 
         await novel.resume(from_="current")
@@ -351,13 +385,15 @@ class NovelSessionControllerTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_start_reconciles_to_the_started_physical_session(self):
         harness, novel, story, story_map, plan = self.make_controller()
         self.addAsyncCleanup(harness.close)
-        original_start = harness.controller.start_planned
+        original_start = harness.controller.start_manual_planned
 
         async def start_then_cancel(**kwargs):
             await original_start(**kwargs)
             raise asyncio.CancelledError
 
-        with patch.object(harness.controller, "start_planned", start_then_cancel):
+        with patch.object(
+            harness.controller, "start_manual_planned", start_then_cancel
+        ):
             with self.assertRaises(asyncio.CancelledError):
                 await novel.start(plan, story, story_map)
 
