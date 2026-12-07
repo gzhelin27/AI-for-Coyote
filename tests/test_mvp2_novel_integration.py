@@ -629,13 +629,13 @@ class MVP2OfflineNovelIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "A": {
                         "modes": ["keep", "set", "stop"],
                         "set_fields": ["base_strength"],
-                        "effective_cap": self.harness.safety.cap_for("A"),
+                        "effective_cap": min(100, self.harness.safety.caps["A"]),
                         "location": "左胸",
                     },
                     "B": {
                         "modes": ["keep", "set", "stop"],
                         "set_fields": ["base_strength"],
-                        "effective_cap": self.harness.safety.cap_for("B"),
+                        "effective_cap": min(100, self.harness.safety.caps["B"]),
                         "location": "右胸",
                     },
                 },

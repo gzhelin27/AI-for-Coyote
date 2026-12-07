@@ -74,7 +74,7 @@ from .story.preview_api import install_preview_routes
 from .story.preparation import WholeBookPreparer
 from .story.preparation_models import PreparedBook, PreparationBudget, PreparationError, PreparationProgress
 from .story.preparation_store import PreparationStore, PreparationStorageError
-from .story.intent_identity import canonical_sha256, intent_fingerprint
+from .story.intent_identity import canonical_sha256, historical_cap_fingerprints, intent_fingerprint
 from .story.source_store import (
     PinnedStorySourceStore,
     StoredStorySource,
@@ -1163,7 +1163,9 @@ class AppState:
             ),
             waveforms=tuple(sorted(self.safety.presets)),
             caps=tuple(
-                (channel, self.safety.cap_for(channel))
+                # Planning uses the configured starting range. During playback the
+                # output coordinator enforces the current runtime and device limits.
+                (channel, min(100, self.safety.caps[channel]))
                 for channel in ("A", "B")
             ),
             locations=tuple(
@@ -1404,12 +1406,17 @@ class AppState:
         if inspection.lookup.status != "ready" or inspection.lookup.story_map is None:
             return inspection
         def calculate():
-            selected = planner or self._build_story_planner(inspection.runtime_identity.signature)
-            fingerprint = intent_fingerprint(record.story, inspection.lookup.story_map, inspection.key, selected)
-            legacy = intent_fingerprint(record.story, inspection.lookup.story_map, inspection.key,
-                selected, legacy_waveforms=True)
-            for chapter in inspection.lookup.story_map.chapters:
-                self.story_preparation_store.migrate_legacy(fingerprint, legacy, record.story, chapter, selected)
+            signature = inspection.runtime_identity.signature
+            selected = planner or self._build_story_planner(signature)
+            story_map = inspection.lookup.story_map
+            fingerprint = intent_fingerprint(record.story, story_map, inspection.key, selected)
+            legacy = intent_fingerprint(record.story, story_map, inspection.key, selected, legacy_waveforms=True)
+            store = self.story_preparation_store
+            for chapter in story_map.chapters:
+                store.migrate_legacy(fingerprint, legacy, record.story, chapter, selected)
+            if planner is None:
+                selected, fingerprint = self._best_story_preparation_cache(
+                    record.story, story_map, inspection.key, signature, selected, fingerprint, legacy)
             return replace(inspection, preparation_planner=selected, preparation_fingerprint=fingerprint)
         task = self._track_story_io(asyncio.to_thread(calculate), name="story-preparation-identity")
         if owned_io is not None:
@@ -1418,6 +1425,46 @@ class AppState:
         if cancelled:
             raise asyncio.CancelledError()
         return result
+
+    def _best_story_preparation_cache(self, story, story_map, key, signature,
+                                      selected, fingerprint, legacy):
+        store = self.story_preparation_store
+
+        def coverage(cache_key, planner):
+            saved = 0
+            for chapter in story_map.chapters:
+                prefix = store.inspect(cache_key, story, chapter, planner)
+                saved += prefix.saved_units
+                if prefix.status != "complete":
+                    break
+            return saved
+
+        best = coverage(fingerprint, selected)
+        total = sum(len(chapter.scenes) for chapter in story_map.chapters)
+        if best == total:
+            return selected, fingerprint
+        # Old cache files do not store their planning caps. Find candidates by
+        # their exact keys, then validate requests using those original caps.
+        for legacy_waveforms in (False, True):
+            candidates = historical_cap_fingerprints(
+                story, story_map, key, selected, legacy_waveforms=legacy_waveforms)
+            for (cap_a, cap_b), prior in store.historical_candidates(
+                    story_map.chapters[0], candidates, excluding=(fingerprint, legacy)):
+                historical = self._build_story_planner(
+                    replace(signature, caps=(("A", cap_a), ("B", cap_b))))
+                saved = coverage(prior, historical)
+                if saved > best:
+                    if legacy_waveforms:
+                        canonical = intent_fingerprint(story, story_map, key, historical)
+                        for chapter in story_map.chapters:
+                            store.migrate_legacy(canonical, prior, story, chapter, historical)
+                        prior, saved = canonical, coverage(canonical, historical)
+                        if saved <= best:
+                            continue
+                    if saved == total:
+                        return historical, prior
+                    best, selected, fingerprint = saved, historical, prior
+        return selected, fingerprint
 
     async def _inspect_imported_preparation(self, record):
         generation = self.story_source_generation
@@ -3426,7 +3473,6 @@ def make_app() -> FastAPI:
             value = int(body.get("value", 100))
         except (TypeError, ValueError):
             return JSONResponse({"error": "value 必须是整数"}, status_code=400)
-        planning: tuple[asyncio.Task, ...] = ()
         owner = None
         try:
             async with state.timeline_transition_lock:
@@ -3436,19 +3482,6 @@ def make_app() -> FastAPI:
                 if current_owner is None:
                     owner = state._acquire_story_runtime_owner("cap")
                 result = await state.loop.set_runtime_cap(ch, value)
-                if current_owner is not None and current_owner.kind == "transition":
-                    state.story_transition_interrupted = True
-                if getattr(state, "novel_session", None) is not None and state.novel_session.plan is not None:
-                    if state.timeline_session.archive_persistence_pending:
-                        await state.loop.clear_output()
-                    else:
-                        await state.novel_session.pause()
-                cleanup = state._cancel_story_preparation_now("cap")
-                state._invalidate_story_runtime_identity()
-                planning = state._cancel_story_planning_now()
-            if cleanup is not None:
-                await asyncio.shield(cleanup)
-            await state._settle_story_planning(planning)
         except _StoryConflict as exc:
             return _story_transition_error(state, exc)
         except DeviceOutputError as exc:

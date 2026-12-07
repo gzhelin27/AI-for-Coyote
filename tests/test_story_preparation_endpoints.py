@@ -629,7 +629,7 @@ class PreparationEndpointTests(endpoint_fixture.StoryEndpointTests):
         self.assertIsNone(self.state.story_preparation_task)
         self.assertIsNone(self.state.story_runtime_owner)
 
-    async def test_cap_during_archive_clears_and_latches_before_disk_finishes(self):
+    async def test_cap_during_archive_starts_next_chapter_with_current_limit(self):
         import threading
         from unittest.mock import patch
         source_id, story_map = await self._ready_source(two_chapters=True)
@@ -649,12 +649,14 @@ class PreparationEndpointTests(endpoint_fixture.StoryEndpointTests):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(self.state.safety.cap_for("A"), 20)
                 self.assertEqual(self.state.safety.current["A"], 0)
-                self.assertTrue(self.state.story_reader_identity_invalidated)
+                self.assertFalse(self.state.story_reader_identity_invalidated)
                 self.assertFalse(next_request.done())
             finally:
                 release.set()
                 result = await asyncio.wait_for(next_request, 2)
-        self.assertEqual(result.json()["code"], "story_transition_interrupted")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["chapter_id"], story_map.chapters[1].id)
+        self.assertLessEqual(self.state.safety.current["A"], 20)
         self.assertEqual(len(self.harness.store.list()), 1)
         repeated = await self.client.post("/api/story/next")
         self.assertNotEqual(repeated.status_code, 200)
@@ -726,29 +728,70 @@ class PreparationEndpointTests(endpoint_fixture.StoryEndpointTests):
         await asyncio.wait_for(asyncio.shield(self.state.story_preparation_task), 2)
         return source_id, story_map
 
-    async def test_cap_aba_pauses_and_latches_reader_until_finish(self):
-        source_id, story_map = await self._ready_source()
+    async def test_cap_changes_keep_reader_and_multiplier_active(self):
+        self._replace_planner_client(endpoint_fixture.ChangingStrengthClient())
+        source_id, story_map = await self._ready_source(two_chapters=True)
+        calls = self.llm.call_count
         path = f"/api/story/{source_id}/chapters/{story_map.chapters[0].id}/play"
         played = await self.client.post(path, json={"start_operation_id": "start"})
         self.assertEqual(played.status_code, 200)
         original = self.state.safety.user_caps["A"]
-        changed = await self.client.post("/api/device/channels/cap", json={"channel": "A", "value": 30})
+        self.assertGreater(self.state.safety.current["A"], 20)
+        unchanged_b = self.state.safety.current["B"]
+        changed = await self.client.post("/api/device/channels/cap", json={"channel": "A", "value": 20})
         self.assertEqual(changed.status_code, 200)
-        self.assertEqual(self.state.novel_session.to_state().status.value, "paused")
+        self.assertEqual(self.state.safety.current, {"A": 20, "B": unchanged_b})
+        self.assertEqual(self.state.novel_session.to_state().status.value, "running")
+        self.assertEqual(self.state.story_preparation_progress.status, "ready")
+        session_id = self.state.timeline_session.to_state().session_id
+        multiplier = await self.client.post(
+            f"/api/story/sessions/{session_id}/output-multiplier",
+            json={"channel": "A", "output_percent": 125})
+        self.assertEqual(multiplier.status_code, 200, multiplier.text)
+        self.assertEqual(multiplier.json()["output_percent"], {"A": 125, "B": 100})
+        self.assertEqual(self.state.safety.current, {"A": 20, "B": unchanged_b})
         await self.client.post("/api/device/channels/cap", json={"channel": "A", "value": original})
+        self.assertEqual(self.state.safety.current, {"A": 20, "B": unchanged_b})
+        self.assertEqual((await self.client.post("/api/story/pause")).status_code, 200)
         resumed = await self.client.post("/api/story/resume", json={"from": "current"})
-        self.assertEqual(resumed.json()["code"], "preparation_conditions_changed")
+        self.assertEqual(resumed.status_code, 200, resumed.text)
         next_result = await self.client.post("/api/story/next")
-        self.assertEqual(next_result.status_code, 409)
-        self.assertEqual(next_result.json()["code"], "preparation_conditions_changed")
-        self.assertTrue(self.state.story_reader_identity_invalidated)
-        self.assertEqual(self.state.story_preparation_progress.status, "failed")
-        self.assertEqual(self.llm.call_count, 1)
+        self.assertEqual(next_result.status_code, 200, next_result.text)
+        self.assertFalse(self.state.story_reader_identity_invalidated)
+        self.assertEqual(self.state.story_preparation_progress.status, "ready")
+        self.assertEqual(self.llm.call_count, calls)
         self.assertEqual((await self.client.post("/api/story/finish")).status_code, 200)
         self.assertFalse(self.state.story_reader_identity_invalidated)
         restarted = await self.client.post(path, json={"start_operation_id": "after-finish"})
         self.assertEqual(restarted.status_code, 200)
-        self.assertEqual(self.llm.call_count, 1)
+        self.assertEqual(self.llm.call_count, calls)
+
+    async def test_reimport_restores_complete_cache_prepared_at_old_caps(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        def old_signature(*args, **kwargs):
+            return replace(signature(*args, **kwargs), caps=(("A", 40), ("B", 43)))
+
+        signature = self.state._story_runtime_signature
+        with patch.object(self.state, "_story_runtime_signature", side_effect=old_signature):
+            _, mapping = await self._ready_source(two_chapters=True)
+            prepared = self.state.story_prepared_book
+        for channel in ("A", "B"):
+            response = await self.client.post("/api/device/channels/cap",
+                json={"channel": channel, "value": 50})
+            self.assertEqual(response.status_code, 200, response.text)
+        calls = self.llm.call_count
+        response = await self._import("synthetic.txt", b"abcdefgh", "utf-8")
+        self.assertEqual(response.status_code, 200, response.text)
+        source_id = response.json()["source"]["source_id"]
+        self.assertEqual(self.state.story_preparation_progress.status, "ready")
+        self.assertEqual(self.state.story_prepared_book.fingerprint, prepared.fingerprint)
+        played = await self.client.post(
+            f"/api/story/{source_id}/chapters/{mapping.chapters[0].id}/play",
+            json={"start_operation_id": "legacy-caps"})
+        self.assertEqual(played.status_code, 200, played.text)
+        self.assertEqual(self.llm.call_count, calls)
 
     async def test_cancel_admitted_disk_write_keeps_owner_until_settled(self):
         import threading

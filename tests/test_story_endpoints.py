@@ -1206,7 +1206,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.state.story_source_io_tasks)
 
     async def _assert_stalled_state_inspection_rejects_runtime_change(
-        self, mutate_runtime
+        self, mutate_runtime, *, expected_status="missing"
     ) -> None:
         source_bytes = b"ABCD"
         imported = await self._import("story.txt", source_bytes, "utf-8")
@@ -1231,7 +1231,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(
-            response.json()["story"]["analysis"]["status"], "missing"
+            response.json()["story"]["analysis"]["status"], expected_status
         )
 
     async def test_stalled_state_inspection_rejects_concurrent_profile_change(self):
@@ -1256,7 +1256,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             replace_llm
         )
 
-    async def test_stalled_state_inspection_rejects_cap_change_even_after_aba(self):
+    async def test_stalled_state_inspection_keeps_analysis_after_cap_changes(self):
         original_cap = self.state.safety.user_caps["A"]
 
         async def change_and_restore_cap() -> None:
@@ -1271,7 +1271,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(restored.status_code, 200, restored.text)
 
         await self._assert_stalled_state_inspection_rejects_runtime_change(
-            change_and_restore_cap
+            change_and_restore_cap, expected_status="ready"
         )
 
     async def test_stalled_state_inspection_rejects_concurrent_waveform_change(self):
@@ -2363,7 +2363,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         replay = self.harness.store.load(finished.json()["replay"]["replay_id"])
         self.assertEqual(replay.manifest.metadata["dlc_version"], new_dlc)
 
-    async def test_cap_change_rebuilds_planner_and_does_not_reuse_old_intent(self):
+    async def test_cap_change_reuses_prepared_intent_and_limits_live_output(self):
         client = ChangingStrengthClient()
         self._replace_planner_client(client)
         source_bytes = b"ABCD"
@@ -2387,11 +2387,12 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         second = await self._prepare_and_play(endpoint, json={"speed": "standard"})
 
         self.assertEqual(second.status_code, 200, second.text)
-        self.assertEqual(client.call_count, 2)
+        self.assertEqual(client.call_count, 1)
         self.assertEqual(
             self.state.novel_session.plan.plot_events[0].channels["A"].base_strength,
-            20,
+            35,
         )
+        self.assertEqual(self.state.safety.current["A"], 30)
 
     async def test_location_change_rebuilds_planner_and_does_not_reuse_old_intent(self):
         client = ChangingStrengthClient()
@@ -2500,7 +2501,7 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(advanced.json()["current_unit_index"], 1)
         self.assertEqual(self.llm.call_count, 1)
 
-    async def test_cap_change_cancels_and_settles_blocking_planning(self):
+    async def test_cap_change_keeps_blocking_preparation_running(self):
         client = BlockingStructuredClient()
         self._replace_planner_client(client)
         source_bytes = b"ABCD"
@@ -2514,18 +2515,21 @@ class StoryEndpointTests(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.wait_for(client.started.wait(), timeout=1)
 
-        cap = await asyncio.wait_for(
-            self.client.post(
-                "/api/device/channels/cap", json={"channel": "A", "value": 30}
-            ),
-            timeout=1,
-        )
-        cancelled = await asyncio.wait_for(play, timeout=1)
-
-        self.assertEqual(cap.status_code, 200, cap.text)
-        self.assertEqual(cancelled.status_code, 409, cancelled.text)
-        self.assertEqual(cancelled.json()["code"], "preparation_cancelled")
-        self.assertTrue(client.cancelled.is_set())
+        try:
+            cap = await asyncio.wait_for(
+                self.client.post(
+                    "/api/device/channels/cap", json={"channel": "A", "value": 30}
+                ),
+                timeout=1,
+            )
+            self.assertEqual(cap.status_code, 200, cap.text)
+            self.assertFalse(play.done())
+            self.assertFalse(client.cancelled.is_set())
+        finally:
+            client.release.set()
+            started = await asyncio.wait_for(play, timeout=1)
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(client.call_count, 1)
         self.assertIsNone(self.state.story_planning_task)
         self.assertFalse(
             [

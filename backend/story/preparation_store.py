@@ -89,8 +89,28 @@ class PreparationStore:
             position = scene.end_offset
         if position != chapter.end_offset:
             raise ValueError("invalid preparation chapter coverage")
+        return PreparationStore._chapter_cache_name(fingerprint, chapter)
+
+    @staticmethod
+    def _chapter_cache_name(fingerprint: str, chapter: StoryChapter) -> str:
         return canonical_sha256({"fingerprint": fingerprint, "chapter_id": chapter.id,
                                  "chapter_index": chapter.index}) + ".json"
+
+    def historical_candidates(self, chapter, fingerprints, *, excluding):
+        """Find possible old keys by filename. Reads still go through inspect()."""
+        files = self._files
+        try:
+            files._verify_root()
+            names = {p.name for p in files._directory.iterdir()
+                     if re.fullmatch(r"[0-9a-f]{64}\.json", p.name)}
+            files._verify_root()
+        except OSError:
+            raise PreparationStorageError() from None
+        names.difference_update(self._chapter_cache_name(key, chapter) for key in excluding)
+        if names:
+            for caps, fingerprint in fingerprints:
+                if self._chapter_cache_name(fingerprint, chapter) in names:
+                    yield caps, fingerprint
 
     def inspect(self, fingerprint: str, story: ImportedStory, chapter: StoryChapter,
                 planner: ChapterPlanner) -> PrefixLookup:
